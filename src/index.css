@@ -1,0 +1,162 @@
+@import "tailwindcss";
+
+:root {
+  --bg-paper: #faf7f2;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2ede4;
+  --border-ledger: #ded6c8;
+  --border-strong: #c7bba7;
+  --ink-primary: #172026;
+  --ink-secondary: #4a5560;
+  --ink-muted: #69747e;
+  --accent-primary: #0e4d45;
+  --accent-primary-hover: #0a3b35;
+  --accent-soft: #e3f0ec;
+  --accent-ochre: #b46d0c;
+  --accent-ochre-soft: #fdf3e1;
+  --accent-danger: #b42318;
+  --accent-danger-soft: #fef0ef;
+  --accent-success: #166534;
+  --accent-success-soft: #eaf6ee;
+  --font-sans: "Noto Sans Tamil", "Nirmala UI", system-ui, -apple-system, sans-serif;
+}
+
+html {
+  font-family: var(--font-sans);
+  background-color: var(--bg-paper);
+  color: var(--ink-primary);
+  font-size: 15px;
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-scale="large"] {
+  font-size: 16.5px;
+}
+
+html[data-scale="xlarge"] {
+  font-size: 18px;
+}
+
+body {
+  margin: 0;
+  background-color: var(--bg-paper);
+  color: var(--ink-primary);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp ledger scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-subtle);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+/* Numeric input cleanup for clean spreadsheet entry */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Keyboard focus ring for non-technical keyboard-only users */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2.5px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+/* Print modes: A4 default & 80mm thermal receipt */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  body.print-a4-landscape {
+    /* Page size overridden by injected dynamic @page style when needed */
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-surface {
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.print-thermal {
+    width: 76mm !important;
+    font-size: 11px !important;
+    line-height: 1.35 !important;
+  }
+
+  body.print-thermal .thermal-receipt {
+    width: 74mm !important;
+    margin: 0 auto !important;
+    padding: 2mm !important;
+    font-size: 11px !important;
+  }
+
+  body.print-thermal table {
+    font-size: 10.5px !important;
+  }
+
+  table {
+    border-collapse: collapse !important;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tr {
+    break-inside: avoid;
+  }
+}
+
+.print-only {
+  display: none;
+}
+
+/* Thermal preview on screen */
+.thermal-preview-box {
+  width: 302px; /* ~80mm at 96dpi */
+  margin: 0 auto;
+  background: #ffffff;
+  border: 1px dashed #9ca3af;
+  box-shadow: 0 6px 24px rgba(23, 32, 38, 0.08);
+  padding: 14px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}

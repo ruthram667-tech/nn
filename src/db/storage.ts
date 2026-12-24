@@ -1,0 +1,153 @@
+import type { BackupSnapshot, LedgerDatabase } from '../domain/types';
+import { CURRENT_SCHEMA_VERSION, createDefaultSettings, createSeedDatabase } from '../domain/seed';
+
+export const DB_STORAGE_KEY = 'tn_news_agency_db_v1';
+export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v1';
+export const MAX_LOCAL_BACKUPS = 14;
+
+/**
+ * Numbered migrations mirroring SQLite schema migrations.
+ * Future schema changes add key `2`, `3`, etc.
+ */
+const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string, unknown>> = {
+  1: (raw) => {
+    const defaults = createDefaultSettings();
+    const rawSettings = (raw.settings as Record<string, unknown> | undefined) ?? {};
+    return {
+      ...raw,
+      schemaVersion: 1,
+      publications: Array.isArray(raw.publications) ? raw.publications : [],
+      rateRules: Array.isArray(raw.rateRules) ? raw.rateRules : [],
+      parties: Array.isArray(raw.parties) ? raw.parties : [],
+      purchases: Array.isArray(raw.purchases) ? raw.purchases : [],
+      supplies: Array.isArray(raw.supplies) ? raw.supplies : [],
+      returns: Array.isArray(raw.returns) ? raw.returns : [],
+      payments: Array.isArray(raw.payments) ? raw.payments : [],
+      cashHeads: Array.isArray(raw.cashHeads) ? raw.cashHeads : [],
+      cashEntries: Array.isArray(raw.cashEntries) ? raw.cashEntries : [],
+      auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+      settings: { ...defaults, ...rawSettings },
+    };
+  },
+};
+
+export function runMigrations(raw: unknown): LedgerDatabase {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Invalid database payload');
+  }
+  let current = { ...(raw as Record<string, unknown>) };
+  let version = typeof current.schemaVersion === 'number' ? current.schemaVersion : 0;
+
+  while (version < CURRENT_SCHEMA_VERSION) {
+    const nextVersion = version + 1;
+    const migrate = MIGRATIONS[nextVersion];
+    if (!migrate) {
+      throw new Error(`Missing migration for schemaVersion ${nextVersion}`);
+    }
+    current = migrate(current);
+    version = nextVersion;
+  }
+
+  // Ensure new optional settings fields get defaults even on matching schemaVersion
+  current.settings = {
+    ...createDefaultSettings(),
+    ...((current.settings as Record<string, unknown> | undefined) ?? {}),
+  };
+
+  return current as unknown as LedgerDatabase;
+}
+
+export function validateBackupPayload(payload: unknown): { ok: true; db: LedgerDatabase } | { ok: false; error: string } {
+  try {
+    const obj = payload as Record<string, unknown>;
+    const candidate = obj && typeof obj === 'object' && 'data' in obj ? obj.data : payload;
+    if (!candidate || typeof candidate !== 'object') {
+      return { ok: false, error: 'File does not contain a valid ledger JSON object.' };
+    }
+    const rec = candidate as Record<string, unknown>;
+    const requiredArrays = ['publications', 'rateRules', 'parties', 'purchases', 'supplies'];
+    for (const key of requiredArrays) {
+      if (!Array.isArray(rec[key])) {
+        return { ok: false, error: `Missing or invalid "${key}" table in backup file.` };
+      }
+    }
+    const migrated = runMigrations(rec);
+    return { ok: true, db: migrated };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Unknown backup format error.' };
+  }
+}
+
+export function loadDatabaseFromStorage(): LedgerDatabase {
+  try {
+    const raw = window.localStorage.getItem(DB_STORAGE_KEY);
+    if (!raw) {
+      const seed = createSeedDatabase();
+      saveDatabaseToStorage(seed);
+      return seed;
+    }
+    const parsed = JSON.parse(raw);
+    return runMigrations(parsed);
+  } catch {
+    const seed = createSeedDatabase();
+    return seed;
+  }
+}
+
+export function saveDatabaseToStorage(db: LedgerDatabase): boolean {
+  try {
+    window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadBackupsFromStorage(): BackupSnapshot[] {
+  try {
+    const raw = window.localStorage.getItem(BACKUPS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as BackupSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBackupSnapshot(
+  db: LedgerDatabase,
+  label: string,
+  reason: BackupSnapshot['reason']
+): BackupSnapshot[] {
+  const existing = loadBackupsFromStorage();
+  const snapshot: BackupSnapshot = {
+    id: `bak-${Date.now()}`,
+    createdAt: new Date().toISOString(),
+    label,
+    reason,
+    schemaVersion: db.schemaVersion,
+    data: db,
+  };
+  const next = [snapshot, ...existing].slice(0, MAX_LOCAL_BACKUPS);
+  try {
+    window.localStorage.setItem(BACKUPS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // If quota is tight, retain fewer snapshots cleanly.
+    try {
+      const trimmed = [snapshot, ...existing].slice(0, 4);
+      window.localStorage.setItem(BACKUPS_STORAGE_KEY, JSON.stringify(trimmed));
+      return trimmed;
+    } catch {
+      return existing;
+    }
+  }
+  return next;
+}
+
+export function getTodayISO(): string {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
