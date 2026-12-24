@@ -1,0 +1,387 @@
+import type {
+  AuditLogEntry,
+  BackupSnapshot,
+  CashBookEntry,
+  CashBookHead,
+  LedgerDatabase,
+  Party,
+  PaymentEntry,
+  Publication,
+  PurchaseEntry,
+  RateRule,
+  ReturnEntry,
+  SupplyEntry,
+} from './types';
+
+export interface DedupeStats {
+  publications: number;
+  rateRules: number;
+  parties: number;
+  purchases: number;
+  supplies: number;
+  returns: number;
+  payments: number;
+  cashHeads: number;
+  cashEntries: number;
+  auditLogs: number;
+}
+
+export interface DedupeResult {
+  db: LedgerDatabase;
+  stats: DedupeStats;
+  totalRemoved: number;
+}
+
+function norm(value: string | undefined | null): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function newestTimestamp(a: string | undefined, b: string | undefined): boolean {
+  return (a ?? '').localeCompare(b ?? '') >= 0;
+}
+
+function pubNaturalKey(p: Publication): string {
+  return `${norm(p.nameTa)}|${norm(p.nameEn)}`;
+}
+
+function partyNaturalKey(p: Party): string {
+  return `${norm(p.nameTa)}|${norm(p.nameEn)}|${p.isHome ? '1' : '0'}`;
+}
+
+function headNaturalKey(h: CashBookHead): string {
+  return `${norm(h.nameTa)}|${norm(h.nameEn)}`;
+}
+
+function rateNaturalKey(r: RateRule): string {
+  return `${r.publicationId}|${r.effectiveFrom}|${r.weekday === null ? 'all' : r.weekday}`;
+}
+
+/**
+ * Remove duplicate rows across every table in LedgerDatabase while remapping
+ * foreign keys (publicationId, partyId, headId) to the canonical surviving IDs.
+ * Keeps the most recently updated row for daily ledger tables.
+ */
+export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
+  // 1. Publications (unique by id and normalized Tamil+English name)
+  const pubIdMap = new Map<string, string>();
+  const pubByKey = new Map<string, Publication>();
+  const seenPubIds = new Set<string>();
+  const publications: Publication[] = [];
+  let pubRemoved = 0;
+
+  for (const p of input.publications) {
+    if (seenPubIds.has(p.id)) {
+      pubRemoved += 1;
+      continue;
+    }
+    const key = pubNaturalKey(p);
+    const canonical = pubByKey.get(key);
+    if (canonical) {
+      pubIdMap.set(p.id, canonical.id);
+      if (p.rateConfirmed && !canonical.rateConfirmed) canonical.rateConfirmed = true;
+      if (p.active && !canonical.active) canonical.active = true;
+      pubRemoved += 1;
+      continue;
+    }
+    seenPubIds.add(p.id);
+    const copy = { ...p };
+    pubByKey.set(key, copy);
+    pubIdMap.set(p.id, copy.id);
+    publications.push(copy);
+  }
+
+  const mapPub = (id: string) => pubIdMap.get(id) ?? id;
+
+  // 2. Rate Rules (unique by publicationId + effectiveFrom + weekday)
+  const rateByKey = new Map<string, RateRule>();
+  let rateRemoved = 0;
+  for (const rawRule of input.rateRules) {
+    const r: RateRule = { ...rawRule, publicationId: mapPub(rawRule.publicationId) };
+    const key = rateNaturalKey(r);
+    const existing = rateByKey.get(key);
+    if (!existing) {
+      rateByKey.set(key, r);
+    } else {
+      rateRemoved += 1;
+      // Prefer confirmed rule; otherwise later rule wins
+      if (r.isConfirmed || !existing.isConfirmed) {
+        rateByKey.set(key, r);
+      }
+    }
+  }
+  const rateRules = [...rateByKey.values()];
+
+  // 3. Parties (unique by id and normalized Tamil+English name + isHome)
+  const partyIdMap = new Map<string, string>();
+  const partyByKey = new Map<string, Party>();
+  const seenPartyIds = new Set<string>();
+  const parties: Party[] = [];
+  let partyRemoved = 0;
+
+  for (const p of input.parties) {
+    if (seenPartyIds.has(p.id)) {
+      partyRemoved += 1;
+      continue;
+    }
+    const key = partyNaturalKey(p);
+    const canonical = partyByKey.get(key);
+    if (canonical) {
+      partyIdMap.set(p.id, canonical.id);
+      if (!canonical.phone && p.phone) canonical.phone = p.phone;
+      if (!canonical.area && p.area) canonical.area = p.area;
+      if (p.active && !canonical.active) canonical.active = true;
+      partyRemoved += 1;
+      continue;
+    }
+    seenPartyIds.add(p.id);
+    const remappedDefaults: Record<string, number> = {};
+    for (const [pubId, qty] of Object.entries(p.defaultQty ?? {})) {
+      const targetPub = mapPub(pubId);
+      remappedDefaults[targetPub] = qty;
+    }
+    const remappedComm: Record<string, number> = {};
+    for (const [pubId, bps] of Object.entries(p.publicationCommissionBps ?? {})) {
+      const targetPub = mapPub(pubId);
+      remappedComm[targetPub] = bps;
+    }
+    const copy: Party = {
+      ...p,
+      defaultQty: remappedDefaults,
+      publicationCommissionBps: remappedComm,
+    };
+    partyByKey.set(key, copy);
+    partyIdMap.set(p.id, copy.id);
+    parties.push(copy);
+  }
+
+  const mapParty = (id: string) => partyIdMap.get(id) ?? id;
+
+  // 4. Purchases (unique by date + publicationId; latest updatedAt wins)
+  const purchaseByKey = new Map<string, PurchaseEntry>();
+  let purchaseRemoved = 0;
+  for (const raw of input.purchases) {
+    const p: PurchaseEntry = { ...raw, publicationId: mapPub(raw.publicationId) };
+    const key = `${p.date}|${p.publicationId}`;
+    const existing = purchaseByKey.get(key);
+    if (!existing) {
+      purchaseByKey.set(key, p);
+    } else {
+      purchaseRemoved += 1;
+      if (newestTimestamp(p.updatedAt, existing.updatedAt)) {
+        purchaseByKey.set(key, p);
+      }
+    }
+  }
+  const purchases = [...purchaseByKey.values()].filter((p) => p.quantity > 0);
+
+  // 5. Supplies (unique by date + partyId + publicationId; latest updatedAt wins)
+  const supplyByKey = new Map<string, SupplyEntry>();
+  let supplyRemoved = 0;
+  for (const raw of input.supplies) {
+    const s: SupplyEntry = {
+      ...raw,
+      partyId: mapParty(raw.partyId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${s.date}|${s.partyId}|${s.publicationId}`;
+    const existing = supplyByKey.get(key);
+    if (!existing) {
+      supplyByKey.set(key, s);
+    } else {
+      supplyRemoved += 1;
+      if (newestTimestamp(s.updatedAt, existing.updatedAt)) {
+        supplyByKey.set(key, s);
+      }
+    }
+  }
+  const supplies = [...supplyByKey.values()].filter((s) => s.quantity > 0);
+
+  // 6. Returns (unique by date + partyId + publicationId; latest updatedAt wins)
+  const returnByKey = new Map<string, ReturnEntry>();
+  let returnRemoved = 0;
+  for (const raw of input.returns) {
+    const r: ReturnEntry = {
+      ...raw,
+      partyId: mapParty(raw.partyId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${r.date}|${r.partyId}|${r.publicationId}`;
+    const existing = returnByKey.get(key);
+    if (!existing) {
+      returnByKey.set(key, r);
+    } else {
+      returnRemoved += 1;
+      if (newestTimestamp(r.updatedAt, existing.updatedAt)) {
+        returnByKey.set(key, r);
+      }
+    }
+  }
+  const returns = [...returnByKey.values()].filter((r) => r.quantity > 0);
+
+  // 7. Payments (unique by id and exact date + partyId + amountPaise + mode + normalized note)
+  const paymentIds = new Set<string>();
+  const paymentKeys = new Set<string>();
+  const payments: PaymentEntry[] = [];
+  let paymentRemoved = 0;
+  for (const raw of input.payments) {
+    const p: PaymentEntry = { ...raw, partyId: mapParty(raw.partyId) };
+    const key = `${p.date}|${p.partyId}|${p.amountPaise}|${p.mode}|${norm(p.note)}`;
+    if (paymentIds.has(p.id) || paymentKeys.has(key)) {
+      paymentRemoved += 1;
+      continue;
+    }
+    paymentIds.add(p.id);
+    paymentKeys.add(key);
+    payments.push(p);
+  }
+
+  // 8. Cash Heads (unique by id and normalized Tamil+English name)
+  const headIdMap = new Map<string, string>();
+  const headByKey = new Map<string, CashBookHead>();
+  const seenHeadIds = new Set<string>();
+  const cashHeads: CashBookHead[] = [];
+  let headRemoved = 0;
+
+  for (const h of input.cashHeads) {
+    if (seenHeadIds.has(h.id)) {
+      headRemoved += 1;
+      continue;
+    }
+    const key = headNaturalKey(h);
+    const canonical = headByKey.get(key);
+    if (canonical) {
+      headIdMap.set(h.id, canonical.id);
+      if (h.active && !canonical.active) canonical.active = true;
+      headRemoved += 1;
+      continue;
+    }
+    seenHeadIds.add(h.id);
+    const copy = { ...h };
+    headByKey.set(key, copy);
+    headIdMap.set(h.id, copy.id);
+    cashHeads.push(copy);
+  }
+
+  const mapHead = (id: string) => headIdMap.get(id) ?? id;
+
+  // 9. Cash Entries (unique by id, linkedPaymentId, and exact date + type + headId + amountPaise + normalized description)
+  const cashIds = new Set<string>();
+  const cashLinkedPayments = new Set<string>();
+  const cashKeys = new Set<string>();
+  const cashEntries: CashBookEntry[] = [];
+  let cashRemoved = 0;
+  for (const raw of input.cashEntries) {
+    const c: CashBookEntry = { ...raw, headId: mapHead(raw.headId) };
+    const key = `${c.date}|${c.type}|${c.headId}|${c.amountPaise}|${norm(c.description)}`;
+    const dupLinked = c.linkedPaymentId ? cashLinkedPayments.has(c.linkedPaymentId) : false;
+    if (cashIds.has(c.id) || dupLinked || cashKeys.has(key)) {
+      cashRemoved += 1;
+      continue;
+    }
+    cashIds.add(c.id);
+    if (c.linkedPaymentId) cashLinkedPayments.add(c.linkedPaymentId);
+    cashKeys.add(key);
+    cashEntries.push(c);
+  }
+
+  // 10. Audit Logs (unique by id + collapse duplicate adjacent identical action/entity/summary)
+  const seenAuditIds = new Set<string>();
+  const auditLogs: AuditLogEntry[] = [];
+  let auditRemoved = 0;
+  for (const log of input.auditLogs) {
+    if (seenAuditIds.has(log.id)) {
+      auditRemoved += 1;
+      continue;
+    }
+    const prev = auditLogs[auditLogs.length - 1];
+    if (
+      prev &&
+      prev.screen === log.screen &&
+      prev.action === log.action &&
+      prev.entityType === log.entityType &&
+      prev.entityId === log.entityId &&
+      prev.summary === log.summary
+    ) {
+      auditRemoved += 1;
+      continue;
+    }
+    seenAuditIds.add(log.id);
+    auditLogs.push(log);
+  }
+
+  const stats: DedupeStats = {
+    publications: pubRemoved,
+    rateRules: rateRemoved,
+    parties: partyRemoved,
+    purchases: purchaseRemoved,
+    supplies: supplyRemoved,
+    returns: returnRemoved,
+    payments: paymentRemoved,
+    cashHeads: headRemoved,
+    cashEntries: cashRemoved,
+    auditLogs: auditRemoved,
+  };
+
+  const totalRemoved = Object.values(stats).reduce((sum, n) => sum + n, 0);
+
+  return {
+    db: {
+      ...input,
+      publications,
+      rateRules,
+      parties,
+      purchases,
+      supplies,
+      returns,
+      payments,
+      cashHeads,
+      cashEntries,
+      auditLogs,
+    },
+    stats,
+    totalRemoved,
+  };
+}
+
+/** Fingerprint snapshot contents (ignoring volatile audit log timestamps/updatedAt) to remove identical backups. */
+function snapshotContentKey(data: LedgerDatabase): string {
+  return JSON.stringify({
+    publications: data.publications,
+    rateRules: data.rateRules,
+    parties: data.parties,
+    purchases: data.purchases,
+    supplies: data.supplies,
+    returns: data.returns,
+    payments: data.payments,
+    cashHeads: data.cashHeads,
+    cashEntries: data.cashEntries,
+    settings: { ...data.settings, lastAutoBackupDate: null },
+  });
+}
+
+export function deduplicateBackups(snapshots: BackupSnapshot[]): {
+  snapshots: BackupSnapshot[];
+  removed: number;
+} {
+  const seenIds = new Set<string>();
+  const seenContent = new Set<string>();
+  const unique: BackupSnapshot[] = [];
+  let removed = 0;
+
+  for (const snap of snapshots) {
+    if (seenIds.has(snap.id)) {
+      removed += 1;
+      continue;
+    }
+    const key = snapshotContentKey(snap.data);
+    if (seenContent.has(key)) {
+      removed += 1;
+      continue;
+    }
+    seenIds.add(snap.id);
+    seenContent.add(key);
+    unique.push(snap);
+  }
+
+  return { snapshots: unique, removed };
+}

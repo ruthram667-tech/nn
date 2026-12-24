@@ -8,9 +8,11 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   Upload,
 } from 'lucide-react';
 import { validateBackupPayload } from '../db/storage';
+import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { formatINR, rupeesToPaise } from '../domain/money';
 import type {
   BillingCycle,
@@ -36,9 +38,13 @@ export const SettingsScreen: React.FC = () => {
     changePin,
     createManualBackup,
     restoreFromDatabase,
+    removeDuplicateData,
     resetToSeedData,
     notify,
   } = useApp();
+
+  const duplicateCount =
+    deduplicateDatabase(db).totalRemoved + deduplicateBackups(backups).removed;
 
   const [tab, setTab] = useState<SettingsTab>('rules');
   const [curPin, setCurPin] = useState('');
@@ -472,6 +478,14 @@ export const SettingsScreen: React.FC = () => {
               <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>
                 <Upload className="h-4 w-4" />
                 {pickText(language, 'JSON கோப்பிலிருந்து மீட்டமை', 'Restore from JSON')}
+              </Button>
+              <Button variant={duplicateCount > 0 ? 'ochre' : 'secondary'} onClick={removeDuplicateData}>
+                <Trash2 className="h-4 w-4" />
+                {pickText(
+                  language,
+                  `நகல் தரவை நீக்கு (${duplicateCount})`,
+                  `Remove Duplicates (${duplicateCount})`
+                )}
               </Button>
               <Button
                 variant="danger"

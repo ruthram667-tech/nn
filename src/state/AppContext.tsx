@@ -16,9 +16,11 @@ import type {
   TextScale,
 } from '../domain/types';
 import { LEDGER_SEED_DATE, createSeedDatabase, hashPinSync } from '../domain/seed';
+import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
-import { getTodayISO } from '../db/storage';
+import { getTodayISO, saveBackupsToStorage } from '../db/storage';
 import { downloadJsonBackup } from '../utils/export';
+import { pickText } from '../i18n/strings';
 
 export interface ToastItem {
   id: string;
@@ -76,6 +78,7 @@ interface AppContextValue {
   changePin: (currentPin: string, newPin: string) => { ok: boolean; error?: string };
   createManualBackup: (downloadFile?: boolean) => void;
   restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => void;
+  removeDuplicateData: () => number;
   resetToSeedData: () => void;
 }
 
@@ -273,21 +276,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (p) => p.date === date && p.publicationId === publicationId
         );
         const pub = prev.publications.find((p) => p.id === publicationId);
-        let purchases = prev.purchases;
-        if (safeQty === 0) {
-          purchases = prev.purchases.filter(
-            (p) => !(p.date === date && p.publicationId === publicationId)
-          );
-        } else if (existing) {
-          purchases = prev.purchases.map((p) =>
-            p.id === existing.id ? { ...p, quantity: safeQty, note: note ?? p.note, updatedAt: now } : p
-          );
-        } else {
-          purchases = [
-            ...prev.purchases,
-            { id: makeId('pur'), date, publicationId, quantity: safeQty, note, updatedAt: now },
-          ];
-        }
+        const retained = prev.purchases.filter(
+          (p) => !(p.date === date && p.publicationId === publicationId)
+        );
+        const purchases =
+          safeQty === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('pur'),
+                  date,
+                  publicationId,
+                  quantity: safeQty,
+                  note: note ?? existing?.note,
+                  updatedAt: now,
+                },
+              ];
         return {
           ...prev,
           updatedAt: now,
@@ -313,10 +318,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!ensureDateEditable(toDate)) return false;
       const now = new Date().toISOString();
       setDb((prev) => {
-        const source = prev.purchases.filter((p) => p.date === fromDate);
-        if (source.length === 0) return prev;
+        const uniqueByPub = new Map<string, typeof prev.purchases[number]>();
+        for (const s of prev.purchases) {
+          if (s.date === fromDate && s.quantity > 0) uniqueByPub.set(s.publicationId, s);
+        }
+        if (uniqueByPub.size === 0) return prev;
         const retained = prev.purchases.filter((p) => p.date !== toDate);
-        const copied = source.map((s) => ({
+        const copied = [...uniqueByPub.values()].map((s) => ({
           id: makeId('pur'),
           date: toDate,
           publicationId: s.publicationId,
@@ -354,21 +362,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if ((existing?.quantity ?? 0) === safeQty) return prev;
         const party = prev.parties.find((p) => p.id === partyId);
         const pub = prev.publications.find((p) => p.id === publicationId);
-        let supplies = prev.supplies;
-        if (safeQty === 0) {
-          supplies = prev.supplies.filter(
-            (s) => !(s.date === date && s.partyId === partyId && s.publicationId === publicationId)
-          );
-        } else if (existing) {
-          supplies = prev.supplies.map((s) =>
-            s.id === existing.id ? { ...s, quantity: safeQty, updatedAt: now } : s
-          );
-        } else {
-          supplies = [
-            ...prev.supplies,
-            { id: makeId('sup'), date, partyId, publicationId, quantity: safeQty, updatedAt: now },
-          ];
-        }
+        const retained = prev.supplies.filter(
+          (s) => !(s.date === date && s.partyId === partyId && s.publicationId === publicationId)
+        );
+        const supplies =
+          safeQty === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('sup'),
+                  date,
+                  partyId,
+                  publicationId,
+                  quantity: safeQty,
+                  updatedAt: now,
+                },
+              ];
         return {
           ...prev,
           updatedAt: now,
@@ -399,16 +409,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = new Date().toISOString();
       setDb((prev) => {
         const retained = prev.supplies.filter((s) => s.date !== date);
-        const nextEntries = items
-          .filter((i) => i.quantity > 0)
-          .map((i) => ({
-            id: makeId('sup'),
-            date,
-            partyId: i.partyId,
-            publicationId: i.publicationId,
-            quantity: Math.max(0, Math.trunc(i.quantity)),
-            updatedAt: now,
-          }));
+        const dedupedItems = new Map<string, { partyId: string; publicationId: string; quantity: number }>();
+        for (const item of items) {
+          if (item.quantity > 0) {
+            dedupedItems.set(`${item.partyId}|${item.publicationId}`, item);
+          }
+        }
+        const nextEntries = [...dedupedItems.values()].map((i) => ({
+          id: makeId('sup'),
+          date,
+          partyId: i.partyId,
+          publicationId: i.publicationId,
+          quantity: Math.max(0, Math.trunc(i.quantity)),
+          updatedAt: now,
+        }));
         return {
           ...prev,
           updatedAt: now,
@@ -463,21 +477,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if ((existing?.quantity ?? 0) === safeQty) return prev;
         const party = prev.parties.find((p) => p.id === partyId);
         const pub = prev.publications.find((p) => p.id === publicationId);
-        let returns = prev.returns;
-        if (safeQty === 0) {
-          returns = prev.returns.filter(
-            (r) => !(r.date === date && r.partyId === partyId && r.publicationId === publicationId)
-          );
-        } else if (existing) {
-          returns = prev.returns.map((r) =>
-            r.id === existing.id ? { ...r, quantity: safeQty, updatedAt: now } : r
-          );
-        } else {
-          returns = [
-            ...prev.returns,
-            { id: makeId('ret'), date, partyId, publicationId, quantity: safeQty, updatedAt: now },
-          ];
-        }
+        const retained = prev.returns.filter(
+          (r) => !(r.date === date && r.partyId === partyId && r.publicationId === publicationId)
+        );
+        const returns =
+          safeQty === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('ret'),
+                  date,
+                  partyId,
+                  publicationId,
+                  quantity: safeQty,
+                  updatedAt: now,
+                },
+              ];
         return {
           ...prev,
           updatedAt: now,
@@ -503,6 +519,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!ensureDateEditable(payment.date)) return false;
       const safePaise: Paise = Math.max(0, Math.trunc(payment.amountPaise));
       if (safePaise <= 0) return false;
+      const normNote = (payment.note ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const isDuplicate = db.payments.some(
+        (p) =>
+          p.date === payment.date &&
+          p.partyId === payment.partyId &&
+          p.amountPaise === safePaise &&
+          p.mode === payment.mode &&
+          (p.note ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === normNote
+      );
+      if (isDuplicate) {
+        notify(
+          language === 'ta'
+            ? 'இதே வசூல் பதிவு ஏற்கனவே உள்ளது (நகல் தடுக்கப்பட்டது)'
+            : 'Duplicate payment skipped — identical record already exists',
+          'warning'
+        );
+        return false;
+      }
       const now = new Date().toISOString();
       setDb((prev) => {
         const party = prev.parties.find((p) => p.id === payment.partyId);
@@ -527,7 +561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       return true;
     },
-    [ensureDateEditable]
+    [db.payments, ensureDateEditable, language, notify]
   );
 
   const deletePayment = useCallback(
@@ -540,6 +574,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...prev,
         updatedAt: now,
         payments: prev.payments.filter((p) => p.id !== paymentId),
+        cashEntries: prev.cashEntries.filter((c) => c.linkedPaymentId !== paymentId),
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'bills',
           action: 'delete',
@@ -558,6 +593,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!ensureDateEditable(entry.date)) return false;
       const safePaise = Math.max(0, Math.trunc(entry.amountPaise));
       if (safePaise <= 0) return false;
+      const normDesc = entry.description.trim().toLowerCase().replace(/\s+/g, ' ');
+      const isDuplicate = db.cashEntries.some(
+        (c) =>
+          c.date === entry.date &&
+          c.type === entry.type &&
+          c.headId === entry.headId &&
+          c.amountPaise === safePaise &&
+          c.description.trim().toLowerCase().replace(/\s+/g, ' ') === normDesc
+      );
+      if (isDuplicate) {
+        notify(
+          language === 'ta'
+            ? 'இதே ரொக்கப் பதிவு ஏற்கனவே உள்ளது (நகல் தடுக்கப்பட்டது)'
+            : 'Duplicate cash book entry skipped — identical record already exists',
+          'warning'
+        );
+        return false;
+      }
       const now = new Date().toISOString();
       setDb((prev) => {
         const next: CashBookEntry = {
@@ -581,7 +634,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       return true;
     },
-    [ensureDateEditable]
+    [db.cashEntries, ensureDateEditable, language, notify]
   );
 
   const updateCashEntry = useCallback(
@@ -631,19 +684,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const upsertCashHead = useCallback((head: CashBookHead) => {
     const now = new Date().toISOString();
     setDb((prev) => {
-      const exists = prev.cashHeads.some((h) => h.id === head.id);
+      const normKey = `${head.nameTa.trim().toLowerCase()}|${head.nameEn.trim().toLowerCase()}`;
+      const match = prev.cashHeads.find(
+        (h) => h.id === head.id || `${h.nameTa.trim().toLowerCase()}|${h.nameEn.trim().toLowerCase()}` === normKey
+      );
+      const nextHead = match ? { ...head, id: match.id } : head;
       return {
         ...prev,
         updatedAt: now,
-        cashHeads: exists
-          ? prev.cashHeads.map((h) => (h.id === head.id ? head : h))
-          : [...prev.cashHeads, head],
+        cashHeads: match
+          ? prev.cashHeads.map((h) => (h.id === match.id ? nextHead : h))
+          : [...prev.cashHeads, nextHead],
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'cashbook',
-          action: exists ? 'update' : 'create',
+          action: match ? 'update' : 'create',
           entityType: 'cash_head',
-          entityId: head.id,
-          summary: `${exists ? 'Updated' : 'Added'} cash book head: ${head.nameEn}`,
+          entityId: nextHead.id,
+          summary: `${match ? 'Updated' : 'Added'} cash book head: ${head.nameEn}`,
         }),
       };
     });
@@ -652,19 +709,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const upsertPublication = useCallback((pub: Publication) => {
     const now = new Date().toISOString();
     setDb((prev) => {
-      const exists = prev.publications.some((p) => p.id === pub.id);
+      const normKey = `${pub.nameTa.trim().toLowerCase()}|${pub.nameEn.trim().toLowerCase()}`;
+      const match = prev.publications.find(
+        (p) => p.id === pub.id || `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}` === normKey
+      );
+      const nextPub = match ? { ...pub, id: match.id } : pub;
       return {
         ...prev,
         updatedAt: now,
-        publications: exists
-          ? prev.publications.map((p) => (p.id === pub.id ? pub : p))
-          : [...prev.publications, pub],
+        publications: match
+          ? prev.publications.map((p) => (p.id === match.id ? nextPub : p))
+          : [...prev.publications, nextPub],
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'masters',
-          action: exists ? 'update' : 'create',
+          action: match ? 'update' : 'create',
           entityType: 'publication',
-          entityId: pub.id,
-          summary: `${exists ? 'Updated' : 'Added'} publication: ${pub.nameEn} (${pub.nameTa})`,
+          entityId: nextPub.id,
+          summary: `${match ? 'Updated' : 'Added'} publication: ${pub.nameEn} (${pub.nameTa})`,
         }),
       };
     });
@@ -673,25 +734,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const upsertRateRule = useCallback((rule: RateRule) => {
     const now = new Date().toISOString();
     setDb((prev) => {
-      const exists = prev.rateRules.some((r) => r.id === rule.id);
+      const match = prev.rateRules.find(
+        (r) =>
+          r.id === rule.id ||
+          (r.publicationId === rule.publicationId &&
+            r.effectiveFrom === rule.effectiveFrom &&
+            r.weekday === rule.weekday)
+      );
+      const nextRule = match ? { ...rule, id: match.id } : rule;
       const pub = prev.publications.find((p) => p.id === rule.publicationId);
       const updatedPubs = rule.isConfirmed
         ? prev.publications.map((p) =>
             p.id === rule.publicationId ? { ...p, rateConfirmed: true } : p
           )
         : prev.publications;
+      const retained = prev.rateRules.filter(
+        (r) =>
+          !(
+            r.publicationId === nextRule.publicationId &&
+            r.effectiveFrom === nextRule.effectiveFrom &&
+            r.weekday === nextRule.weekday
+          )
+      );
       return {
         ...prev,
         updatedAt: now,
         publications: updatedPubs,
-        rateRules: exists
-          ? prev.rateRules.map((r) => (r.id === rule.id ? rule : r))
-          : [...prev.rateRules, rule],
+        rateRules: [...retained, nextRule],
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'masters',
-          action: exists ? 'update' : 'create',
+          action: match ? 'update' : 'create',
           entityType: 'rate_rule',
-          entityId: rule.id,
+          entityId: nextRule.id,
           summary: `Rate for ${pub?.nameEn ?? rule.publicationId} from ${rule.effectiveFrom}${rule.weekday !== null ? ` (weekday ${rule.weekday})` : ''}: ₹${(rule.ratePaise / 100).toFixed(2)}`,
         }),
       };
@@ -721,19 +795,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const upsertParty = useCallback((party: Party) => {
     const now = new Date().toISOString();
     setDb((prev) => {
-      const exists = prev.parties.some((p) => p.id === party.id);
+      const normKey = `${party.nameTa.trim().toLowerCase()}|${party.nameEn.trim().toLowerCase()}|${party.isHome ? '1' : '0'}`;
+      const match = prev.parties.find(
+        (p) =>
+          p.id === party.id ||
+          `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}|${p.isHome ? '1' : '0'}` === normKey
+      );
+      const nextParty = match ? { ...party, id: match.id } : party;
       return {
         ...prev,
         updatedAt: now,
-        parties: exists
-          ? prev.parties.map((p) => (p.id === party.id ? party : p))
-          : [...prev.parties, party],
+        parties: match
+          ? prev.parties.map((p) => (p.id === match.id ? nextParty : p))
+          : [...prev.parties, nextParty],
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'masters',
-          action: exists ? 'update' : 'create',
+          action: match ? 'update' : 'create',
           entityType: 'party',
-          entityId: party.id,
-          summary: `${exists ? 'Updated' : 'Added'} party: ${party.nameEn} (${party.nameTa})`,
+          entityId: nextParty.id,
+          summary: `${match ? 'Updated' : 'Added'} party: ${party.nameEn} (${party.nameTa})`,
         }),
       };
     });
@@ -823,6 +903,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [db, language, notify]
   );
 
+  const removeDuplicateData = useCallback((): number => {
+    const dbRes = deduplicateDatabase(db);
+    const bakRes = deduplicateBackups(backups);
+    const total = dbRes.totalRemoved + bakRes.removed;
+
+    if (bakRes.removed > 0) {
+      setBackups(bakRes.snapshots);
+      saveBackupsToStorage(bakRes.snapshots);
+    }
+
+    if (dbRes.totalRemoved > 0) {
+      setDb({
+        ...dbRes.db,
+        updatedAt: new Date().toISOString(),
+        auditLogs: appendAudit(dbRes.db.auditLogs, {
+          screen: 'settings',
+          action: 'delete',
+          entityType: 'deduplicate',
+          entityId: 'database',
+          summary: `Removed ${dbRes.totalRemoved} duplicate database record(s) and ${bakRes.removed} duplicate backup snapshot(s).`,
+        }),
+      });
+    }
+
+    notify(
+      total > 0
+        ? pickText(
+            language,
+            `${total} நகல் பதிவுகள் நீக்கப்பட்டன`,
+            `Removed ${total} duplicate record(s)`
+          )
+        : pickText(
+            language,
+            'நகல் தரவு எதுவும் இல்லை — தரவுத்தளம் சுத்தமாக உள்ளது',
+            'No duplicates found — database is clean'
+          ),
+      total > 0 ? 'success' : 'info'
+    );
+    return total;
+  }, [backups, db, language, notify]);
+
   const resetToSeedData = useCallback(() => {
     const fresh = createSeedDatabase();
     restoreFromDatabase(fresh, '01-12-2026 Verified Seed');
@@ -904,6 +1025,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     changePin,
     createManualBackup,
     restoreFromDatabase,
+    removeDuplicateData,
     resetToSeedData,
   };
 

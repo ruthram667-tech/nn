@@ -141,6 +141,8 @@ export interface CashBookEntry {
   description: string;
   amountPaise: Paise;
   createdAt: string;
+  /** Optional link to the originating PaymentEntry so deleting the payment cleans up cleanly. */
+  linkedPaymentId?: string;
   isDemoSample?: boolean;
 }
 

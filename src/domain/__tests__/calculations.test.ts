@@ -8,6 +8,7 @@ import {
 } from '../calculations';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
 import { LEDGER_SEED_DATE, createSeedDatabase } from '../seed';
+import { deduplicateBackups, deduplicateDatabase } from '../deduplicate';
 import { runMigrations, validateBackupPayload } from '../../db/storage';
 
 describe('Real Ledger Acceptance Tests (01-12-2026)', () => {
@@ -197,5 +198,82 @@ describe('Integer paise math and configurable rules', () => {
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
     expect(migrated.schemaVersion).toBe(1);
+  });
+
+  it('has zero duplicate rows in the default seed and deduplicates all tables + remaps foreign keys', () => {
+    const clean = createSeedDatabase();
+    const seedCheck = deduplicateDatabase(clean);
+    expect(seedCheck.totalRemoved).toBe(0);
+
+    // Inject duplicates across every table
+    const dirty = createSeedDatabase();
+    dirty.publications.push({ ...dirty.publications[0], id: 'dinakaran-dup' });
+    dirty.rateRules.push({ ...dirty.rateRules[0], id: 'rate-dup-1', ratePaise: 800 });
+    dirty.parties.push({ ...dirty.parties[0], id: 'neel-dup' });
+    dirty.purchases.push({
+      id: 'pur-dup',
+      date: LEDGER_SEED_DATE,
+      publicationId: 'dinakaran-dup',
+      quantity: 90,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    });
+    dirty.supplies.push({
+      id: 'sup-dup',
+      date: LEDGER_SEED_DATE,
+      partyId: 'neel-dup',
+      publicationId: 'dinakaran-dup',
+      quantity: 20,
+      updatedAt: '2026-12-01T12:00:00.000Z',
+    });
+    dirty.returns.push(
+      { id: 'ret-1', date: LEDGER_SEED_DATE, partyId: 'neelakandan', publicationId: 'dinakaran', quantity: 2, updatedAt: '2026-12-01T08:00:00.000Z' },
+      { id: 'ret-2', date: LEDGER_SEED_DATE, partyId: 'neel-dup', publicationId: 'dinakaran-dup', quantity: 4, updatedAt: '2026-12-01T09:00:00.000Z' }
+    );
+    dirty.payments.push({ ...dirty.payments[0], id: 'pay-dup' });
+    dirty.cashHeads.push({ ...dirty.cashHeads[0], id: 'head-dup' });
+    dirty.cashEntries.push({ ...dirty.cashEntries[0], id: 'cb-dup' });
+    dirty.auditLogs.push({ ...dirty.auditLogs[0], id: 'audit-dup' });
+
+    const res = deduplicateDatabase(dirty);
+    expect(res.stats.publications).toBe(1);
+    expect(res.stats.rateRules).toBe(1);
+    expect(res.stats.parties).toBe(1);
+    expect(res.stats.purchases).toBe(1);
+    expect(res.stats.supplies).toBe(1);
+    expect(res.stats.returns).toBe(1);
+    expect(res.stats.payments).toBe(1);
+    expect(res.stats.cashHeads).toBe(1);
+    expect(res.stats.cashEntries).toBe(1);
+    expect(res.stats.auditLogs).toBe(1);
+    expect(res.totalRemoved).toBe(10);
+
+    // Latest return row wins and FK IDs are remapped cleanly
+    expect(res.db.returns).toHaveLength(1);
+    expect(res.db.returns[0].quantity).toBe(4);
+    expect(res.db.returns[0].partyId).toBe('neelakandan');
+    expect(res.db.returns[0].publicationId).toBe('dinakaran');
+
+    // Exact ledger acceptance totals remain intact after deduplication
+    const stock = computeStockSummary(
+      LEDGER_SEED_DATE,
+      res.db.publications,
+      res.db.purchases,
+      res.db.supplies,
+      [],
+      res.db.parties,
+      res.db.rateRules,
+      res.db.settings
+    );
+    expect(stock.totalBalanceValuePaise).toBe(124100);
+    const neel = res.db.parties.find((p) => p.id === 'neelakandan')!;
+    expect(computePartyBill(neel, LEDGER_SEED_DATE, { ...res.db, returns: [] }).newBalancePaise).toBe(149500);
+
+    // Duplicate backup snapshots collapsed
+    const bakCheck = deduplicateBackups([
+      { id: 'b1', createdAt: '2026-12-01T10:00:00Z', label: 'A', reason: 'manual', schemaVersion: 1, data: clean },
+      { id: 'b2', createdAt: '2026-12-01T11:00:00Z', label: 'B', reason: 'manual', schemaVersion: 1, data: createSeedDatabase() },
+    ]);
+    expect(bakCheck.snapshots).toHaveLength(1);
+    expect(bakCheck.removed).toBe(1);
   });
 });

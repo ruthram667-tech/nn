@@ -263,7 +263,8 @@ export function createSeedDatabase(): LedgerDatabase {
     { id: 'head-expense', nameTa: 'முகமை செலவு', nameEn: 'Agency Expense', category: 'expense', defaultType: 'expense', active: true },
   ];
 
-  // Sample Cash Book entries clearly marked isDemoSample until Section 9's 2nd-page mapping is confirmed
+  // Sample Cash Book entries clearly marked isDemoSample until Section 9's 2nd-page mapping is confirmed.
+  // cb-seed-1 links to Neelakandan's verified payment to prevent orphaned duplicate records.
   const cashEntries: CashBookEntry[] = [
     {
       id: 'cb-seed-1',
@@ -273,6 +274,7 @@ export function createSeedDatabase(): LedgerDatabase {
       description: 'நீலகண்டன் வசூல் / Neelakandan cash',
       amountPaise: 150000,
       createdAt: now,
+      linkedPaymentId: `pay-${LEDGER_SEED_DATE}-neelakandan-1`,
       isDemoSample: false,
     },
     {

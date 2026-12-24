@@ -1,5 +1,6 @@
 import type { BackupSnapshot, LedgerDatabase } from '../domain/types';
 import { CURRENT_SCHEMA_VERSION, createDefaultSettings, createSeedDatabase } from '../domain/seed';
+import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 
 export const DB_STORAGE_KEY = 'tn_news_agency_db_v1';
 export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v1';
@@ -54,7 +55,8 @@ export function runMigrations(raw: unknown): LedgerDatabase {
     ...((current.settings as Record<string, unknown> | undefined) ?? {}),
   };
 
-  return current as unknown as LedgerDatabase;
+  // Automatically strip any duplicate rows across all tables and remap references
+  return deduplicateDatabase(current as unknown as LedgerDatabase).db;
 }
 
 export function validateBackupPayload(payload: unknown): { ok: true; db: LedgerDatabase } | { ok: false; error: string } {
@@ -108,7 +110,8 @@ export function loadBackupsFromStorage(): BackupSnapshot[] {
     const raw = window.localStorage.getItem(BACKUPS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as BackupSnapshot[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return deduplicateBackups(parsed as BackupSnapshot[]).snapshots;
   } catch {
     return [];
   }
@@ -128,13 +131,13 @@ export function saveBackupSnapshot(
     schemaVersion: db.schemaVersion,
     data: db,
   };
-  const next = [snapshot, ...existing].slice(0, MAX_LOCAL_BACKUPS);
+  const next = deduplicateBackups([snapshot, ...existing]).snapshots.slice(0, MAX_LOCAL_BACKUPS);
   try {
     window.localStorage.setItem(BACKUPS_STORAGE_KEY, JSON.stringify(next));
   } catch {
     // If quota is tight, retain fewer snapshots cleanly.
     try {
-      const trimmed = [snapshot, ...existing].slice(0, 4);
+      const trimmed = next.slice(0, 4);
       window.localStorage.setItem(BACKUPS_STORAGE_KEY, JSON.stringify(trimmed));
       return trimmed;
     } catch {
@@ -142,6 +145,17 @@ export function saveBackupSnapshot(
     }
   }
   return next;
+}
+
+export function saveBackupsToStorage(snapshots: BackupSnapshot[]): void {
+  try {
+    window.localStorage.setItem(
+      BACKUPS_STORAGE_KEY,
+      JSON.stringify(deduplicateBackups(snapshots).snapshots.slice(0, MAX_LOCAL_BACKUPS))
+    );
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
 }
 
 export function getTodayISO(): string {
