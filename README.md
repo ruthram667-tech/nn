@@ -28,5 +28,16 @@ npm run build    # Type-check & build production bundle
 npm run preview  # Preview production build
 ```
 
+## Docker Compose
+Build, run the Vitest acceptance tests inside the builder image, and serve the production bundle on `http://localhost:8080`:
+
+```bash
+docker compose up --build -d
+docker compose logs -f
+docker compose down
+```
+
+Note: Data is stored offline in each browser's `localStorage` (with one-click JSON USB backup/restore inside **Settings → Backup & Restore**).
+
 ## Architecture Note (Website/PWA → Optional Windows `.exe`)
 Storage access is isolated behind `src/db/repository.ts` (`LedgerRepository`) with numbered migrations in `src/db/storage.ts`. A matching SQLite reference schema (`src/db/sqlite-schema.sql`) is included so the app can later be wrapped in Electron + `better-sqlite3` without rewriting UI screens or domain calculations.
