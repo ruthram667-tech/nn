@@ -17,7 +17,7 @@ A fully structured, offline-first **React + TypeScript + Vite + Tailwind CSS** w
   8. Reports (`அறிக்கைகள்`) — all 7 reports with A4/80mm print, `.xlsx` Excel & UTF-8 CSV export
   9. Masters & Rates (`பதிப்புகள் & விலைகள்`) — Publications, Rate history + weekday overrides, Parties/Lines + per-pub commission & default quantities
   10. Settings, Security & Backup (`அமைப்புகள் & பாதுகாப்பு`) — Every `[CONFIRM]` item configurable, local PIN (`1234` demo default), past-day lock, USB JSON backup/restore, auto daily snapshots, audit log, Tamil user guide
-- **Verified 01-12-2026 ledger seed data** tested automatically via Vitest.
+- **Clean empty starting ledger** (zero pre-filled parties, bills, purchases, supplies, payments, or cash entries); the 01-12-2026 acceptance fixture lives strictly inside `src/domain/__tests__/ledger-fixture.ts` for automated Vitest checks.
 
 ## Commands
 ```bash

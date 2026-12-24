@@ -20,6 +20,7 @@ export const SupplySheetScreen: React.FC = () => {
     setSupplyQty,
     batchSetSupplies,
     clearDaySupplies,
+    setActiveScreen,
     notify,
   } = useApp();
 
@@ -300,6 +301,16 @@ export const SupplySheetScreen: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-ledger)]">
+              {parties.length === 0 && (
+                <tr>
+                  <td colSpan={pubs.length + 2} className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
+                    <p>{pickText(language, 'இன்னும் முகவர்கள் சேர்க்கப்படவில்லை.', 'No parties or lines added yet.')}</p>
+                    <Button size="sm" variant="secondary" className="mt-3" onClick={() => setActiveScreen('masters')}>
+                      {pickText(language, 'முகவர் சேர்க்க', 'Add Parties in Masters')}
+                    </Button>
+                  </td>
+                </tr>
+              )}
               {parties.map((party, rIdx) => {
                 const rowSum = pubs.reduce(
                   (acc, pub) => acc + (supplyMap.get(`${party.id}::${pub.id}`) ?? 0),

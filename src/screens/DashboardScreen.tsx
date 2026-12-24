@@ -2,7 +2,6 @@ import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
-  CheckCircle2,
   ClipboardList,
   IndianRupee,
   Package,
@@ -17,7 +16,6 @@ import {
   formatDateIN,
 } from '../domain/calculations';
 import { formatINR, formatQty } from '../domain/money';
-import { LEDGER_SEED_DATE } from '../domain/seed';
 import { STRINGS, partyLabel, pickText, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, DayLockBanner, PageHeader, StatCard } from '../components/ui';
@@ -59,11 +57,6 @@ export const DashboardScreen: React.FC = () => {
   );
 
   const unconfirmedPubs = db.publications.filter((p) => !p.rateConfirmed && p.active);
-  const neelBill = partyBills.find((b) => b.party.id === 'neelakandan');
-  const isLedgerVerifyDay =
-    selectedDate === LEDGER_SEED_DATE &&
-    stock.totalBalanceValuePaise === 124100 &&
-    neelBill?.newBalancePaise === 149500;
 
   const confirmChecklistCount = [
     unconfirmedPubs.length > 0,
@@ -83,23 +76,6 @@ export const DashboardScreen: React.FC = () => {
       />
 
       <DayLockBanner />
-
-      {/* Real ledger acceptance banner when on 01-12-2026 */}
-      {isLedgerVerifyDay && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#bddcc7] bg-[var(--accent-success-soft)] px-4 py-3 text-sm">
-          <div className="flex items-start gap-2.5 text-[var(--accent-success)]">
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-            <div>
-              <div className="font-bold">{STRINGS.dashboard.ledgerCheckTitle[language]}</div>
-              <div className="text-xs sm:text-sm">{STRINGS.dashboard.ledgerCheckOk[language]}</div>
-            </div>
-          </div>
-          <Button size="sm" variant="secondary" onClick={() => setActiveScreen('bills')}>
-            {pickText(language, 'நீலகண்டன் பில்', 'Neelakandan Bill')}
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      )}
 
       {/* KPI Grid */}
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
@@ -295,44 +271,50 @@ export const DashboardScreen: React.FC = () => {
             </Button>
           </div>
           <div className="divide-y divide-[var(--border-ledger)]">
-            {partyBills
-              .slice()
-              .sort((a, b) => b.newBalancePaise - a.newBalancePaise)
-              .map((bill) => (
-                <button
-                  key={bill.party.id}
-                  type="button"
-                  onClick={() => setActiveScreen('bills')}
-                  className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left transition hover:bg-[var(--bg-paper)]"
-                >
-                  <div>
-                    <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
-                      <span>{partyLabel(bill.party, language)}</span>
-                      {bill.party.isDemoSample === false && (
-                        <Badge tone="success">{STRINGS.verifiedBadge[language]}</Badge>
-                      )}
+            {partyBills.length === 0 ? (
+              <div className="p-6 text-center text-sm text-[var(--ink-muted)]">
+                <p>{pickText(language, 'இன்னும் முகவர்கள் சேர்க்கப்படவில்லை.', 'No parties added yet.')}</p>
+                <Button size="sm" variant="secondary" className="mt-3" onClick={() => setActiveScreen('masters')}>
+                  {pickText(language, 'முகவர் சேர்க்க', 'Add Parties')}
+                </Button>
+              </div>
+            ) : (
+              partyBills
+                .slice()
+                .sort((a, b) => b.newBalancePaise - a.newBalancePaise)
+                .map((bill) => (
+                  <button
+                    key={bill.party.id}
+                    type="button"
+                    onClick={() => setActiveScreen('bills')}
+                    className="flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left transition hover:bg-[var(--bg-paper)]"
+                  >
+                    <div>
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                        <span>{partyLabel(bill.party, language)}</span>
+                      </div>
+                      <div className="text-xs text-[var(--ink-muted)]">
+                        {pickText(language, 'பழையது', 'Old')}: {formatINR(bill.previousBalancePaise)} •{' '}
+                        {pickText(language, 'நிகரம்', 'Net')}: {formatINR(bill.netPaise)}
+                      </div>
                     </div>
-                    <div className="text-xs text-[var(--ink-muted)]">
-                      {pickText(language, 'பழையது', 'Old')}: {formatINR(bill.previousBalancePaise)} •{' '}
-                      {pickText(language, 'நிகரம்', 'Net')}: {formatINR(bill.netPaise)}
+                    <div className="tabular-nums text-right">
+                      <div
+                        className={`text-sm font-bold ${
+                          bill.newBalancePaise > 0
+                            ? 'text-[var(--accent-danger)]'
+                            : 'text-[var(--accent-success)]'
+                        }`}
+                      >
+                        {formatINR(bill.newBalancePaise)}
+                      </div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">
+                        {pickText(language, 'பாக்கி', 'Due')}
+                      </div>
                     </div>
-                  </div>
-                  <div className="tabular-nums text-right">
-                    <div
-                      className={`text-sm font-bold ${
-                        bill.newBalancePaise > 0
-                          ? 'text-[var(--accent-danger)]'
-                          : 'text-[var(--accent-success)]'
-                      }`}
-                    >
-                      {formatINR(bill.newBalancePaise)}
-                    </div>
-                    <div className="text-[11px] text-[var(--ink-muted)]">
-                      {pickText(language, 'பாக்கி', 'Due')}
-                    </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))
+            )}
           </div>
         </Card>
       </div>

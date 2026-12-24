@@ -31,7 +31,7 @@ export const ReportsScreen: React.FC = () => {
   const [reportId, setReportId] = useState<ReportId>('daily_supply');
   const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
   const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
-  const [partyId, setPartyId] = useState(db.parties[0]?.id ?? 'neelakandan');
+  const [partyId, setPartyId] = useState(db.parties[0]?.id ?? '');
 
   const pubs = useMemo(
     () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),

@@ -18,7 +18,7 @@ import { printWithMode } from '../utils/export';
 import { Badge, Button, Card, DayLockBanner, PageHeader } from '../components/ui';
 
 export const PartyBillsScreen: React.FC = () => {
-  const { db, language, selectedDate, isDateLocked, addPayment, deletePayment, notify } = useApp();
+  const { db, language, selectedDate, isDateLocked, addPayment, deletePayment, notify, setActiveScreen } = useApp();
 
   const billableParties = useMemo(
     () =>
@@ -29,7 +29,7 @@ export const PartyBillsScreen: React.FC = () => {
   );
 
   const [selectedPartyId, setSelectedPartyId] = useState<string>(
-    billableParties[0]?.id ?? 'neelakandan'
+    billableParties[0]?.id ?? ''
   );
   const [previewMode, setPreviewMode] = useState<PrinterMode>(db.settings.printerMode);
   const [payAmount, setPayAmount] = useState('');
@@ -109,6 +109,14 @@ export const PartyBillsScreen: React.FC = () => {
             {STRINGS.bills.allParties[language]} ({allBills.length})
           </div>
           <div className="divide-y divide-[var(--border-ledger)]">
+            {allBills.length === 0 && (
+              <div className="p-6 text-center text-sm text-[var(--ink-muted)]">
+                <p>{pickText(language, 'இன்னும் முகவர்கள் சேர்க்கப்படவில்லை.', 'No parties added yet.')}</p>
+                <Button size="sm" variant="secondary" className="mt-3" onClick={() => setActiveScreen('masters')}>
+                  {pickText(language, 'முகவர் சேர்க்க', 'Add Parties')}
+                </Button>
+              </div>
+            )}
             {allBills.map((b) => {
               const selected = activeParty?.id === b.party.id;
               return (

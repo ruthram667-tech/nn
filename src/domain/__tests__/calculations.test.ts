@@ -7,15 +7,29 @@ import {
   resolveRateRule,
 } from '../calculations';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
-import { LEDGER_SEED_DATE, createSeedDatabase } from '../seed';
+import { createEmptyDatabase } from '../seed';
+import { TEST_LEDGER_DATE, createTestLedgerFixture } from './ledger-fixture';
 import { deduplicateBackups, deduplicateDatabase } from '../deduplicate';
 import { runMigrations, validateBackupPayload } from '../../db/storage';
 
-describe('Real Ledger Acceptance Tests (01-12-2026)', () => {
+describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
+  it('starts the production database completely empty of ledger data', () => {
+    const empty = createEmptyDatabase();
+    expect(empty.parties).toHaveLength(0);
+    expect(empty.purchases).toHaveLength(0);
+    expect(empty.supplies).toHaveLength(0);
+    expect(empty.returns).toHaveLength(0);
+    expect(empty.payments).toHaveLength(0);
+    expect(empty.cashEntries).toHaveLength(0);
+    expect(empty.auditLogs).toHaveLength(0);
+    expect(empty.settings.cashBookOpeningBalancePaise).toBe(0);
+    expect(deduplicateDatabase(empty).totalRemoved).toBe(0);
+  });
+
   it('matches supply, received, balance quantities, values, and ₹1,241 total exactly', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     const summary = computeStockSummary(
-      LEDGER_SEED_DATE,
+      TEST_LEDGER_DATE,
       db.publications,
       db.purchases,
       db.supplies,
@@ -53,11 +67,11 @@ describe('Real Ledger Acceptance Tests (01-12-2026)', () => {
   });
 
   it('matches Party Neelakandan bill calculation exactly', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     const neelakandan = db.parties.find((p) => p.id === 'neelakandan');
     expect(neelakandan).toBeDefined();
 
-    const bill = computePartyBill(neelakandan!, LEDGER_SEED_DATE, db);
+    const bill = computePartyBill(neelakandan!, TEST_LEDGER_DATE, db);
     expect(bill.grossPaise).toBe(177000); // 20*8 + 90*9 + 100*8 = 1770
     expect(bill.commissionPaise).toBe(17700); // 10% = 177
     expect(bill.netPaise).toBe(159300); // 1593
@@ -69,9 +83,9 @@ describe('Real Ledger Acceptance Tests (01-12-2026)', () => {
   });
 
   it('marks News and Theekkathir rates as unconfirmed by default', () => {
-    const db = createSeedDatabase();
-    const newsRule = resolveRateRule('news', LEDGER_SEED_DATE, db.rateRules);
-    const theekRule = resolveRateRule('theekkathir', LEDGER_SEED_DATE, db.rateRules);
+    const db = createTestLedgerFixture();
+    const newsRule = resolveRateRule('news', TEST_LEDGER_DATE, db.rateRules);
+    const theekRule = resolveRateRule('theekkathir', TEST_LEDGER_DATE, db.rateRules);
     expect(newsRule.rule?.isConfirmed).toBe(false);
     expect(theekRule.rule?.isConfirmed).toBe(false);
   });
@@ -92,7 +106,7 @@ describe('Integer paise math and configurable rules', () => {
   });
 
   it('applies weekday overrides (e.g. Sunday special rate) and effective date history', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     // 2026-12-06 is Sunday (0)
     db.rateRules.push({
       id: 'rate-dinamalar-sun',
@@ -112,10 +126,10 @@ describe('Integer paise math and configurable rules', () => {
   });
 
   it('honors configurable return modes (credit_and_restock, credit_only, restock_only)', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     db.returns.push({
       id: 'ret-1',
-      date: LEDGER_SEED_DATE,
+      date: TEST_LEDGER_DATE,
       partyId: 'neelakandan',
       publicationId: 'dinakaran',
       quantity: 5,
@@ -126,46 +140,46 @@ describe('Integer paise math and configurable rules', () => {
     // Default: credit_and_restock, credit basis net_after_commission
     db.settings.returnMode = 'credit_and_restock';
     db.settings.returnCreditBasis = 'net_after_commission';
-    const stock1 = computeStockSummary(LEDGER_SEED_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
+    const stock1 = computeStockSummary(TEST_LEDGER_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
     const din1 = stock1.rows.find((r) => r.publication.id === 'dinakaran')!;
     expect(din1.balanceQty).toBe(17); // 90 - 78 + 5
-    const bill1 = computePartyBill(neel, LEDGER_SEED_DATE, db);
+    const bill1 = computePartyBill(neel, TEST_LEDGER_DATE, db);
     expect(bill1.returnCreditPaise).toBe(3600); // 5 * 8 * 0.9 = ₹36
     expect(bill1.netPaise).toBe(159300 - 3600);
 
     // credit_only: stock does not restock, bill still credits
     db.settings.returnMode = 'credit_only';
     db.settings.returnCreditBasis = 'gross_rate';
-    const stock2 = computeStockSummary(LEDGER_SEED_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
+    const stock2 = computeStockSummary(TEST_LEDGER_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
     expect(stock2.rows.find((r) => r.publication.id === 'dinakaran')!.balanceQty).toBe(12);
-    const bill2 = computePartyBill(neel, LEDGER_SEED_DATE, db);
+    const bill2 = computePartyBill(neel, TEST_LEDGER_DATE, db);
     expect(bill2.returnCreditPaise).toBe(4000); // 5 * 8 = ₹40 gross
 
     // restock_only: stock restocks, bill does not credit
     db.settings.returnMode = 'restock_only';
-    const stock3 = computeStockSummary(LEDGER_SEED_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
+    const stock3 = computeStockSummary(TEST_LEDGER_DATE, db.publications, db.purchases, db.supplies, db.returns, db.parties, db.rateRules, db.settings);
     expect(stock3.rows.find((r) => r.publication.id === 'dinakaran')!.balanceQty).toBe(17);
-    const bill3 = computePartyBill(neel, LEDGER_SEED_DATE, db);
+    const bill3 = computePartyBill(neel, TEST_LEDGER_DATE, db);
     expect(bill3.returnCreditPaise).toBe(0);
   });
 
   it('supports per-publication commission overrides when enabled', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     const neel = db.parties.find((p) => p.id === 'neelakandan')!;
     neel.publicationCommissionBps = { dinamalar: 1500 }; // 15% on Malar
 
     db.settings.commissionScope = 'per_party';
-    const perParty = computePartyBill(neel, LEDGER_SEED_DATE, db);
+    const perParty = computePartyBill(neel, TEST_LEDGER_DATE, db);
     expect(perParty.commissionPaise).toBe(17700); // 10% across all
 
     db.settings.commissionScope = 'per_party_publication';
-    const perPub = computePartyBill(neel, LEDGER_SEED_DATE, db);
+    const perPub = computePartyBill(neel, TEST_LEDGER_DATE, db);
     // 20*8*0.10 (16) + 90*9*0.15 (121.50) + 100*8*0.10 (80) = ₹217.50
     expect(perPub.commissionPaise).toBe(21750);
   });
 
   it('rolls party running balance forward into statement & next day bill', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     db.supplies.push({
       id: 'sup-next-1',
       date: '2026-12-02',
@@ -186,7 +200,7 @@ describe('Integer paise math and configurable rules', () => {
   });
 
   it('computes cash book totals and validates backup migration payloads', () => {
-    const db = createSeedDatabase();
+    const db = createTestLedgerFixture();
     const summary = computeCashBookSummary(db.cashEntries, db.cashHeads, db.settings.cashBookOpeningBalancePaise);
     expect(summary.totalIncomePaise).toBe(150000);
     expect(summary.totalExpensePaise).toBe(33000);
@@ -200,34 +214,34 @@ describe('Integer paise math and configurable rules', () => {
     expect(migrated.schemaVersion).toBe(1);
   });
 
-  it('has zero duplicate rows in the default seed and deduplicates all tables + remaps foreign keys', () => {
-    const clean = createSeedDatabase();
+  it('has zero duplicate rows in the fixture and deduplicates all tables + remaps foreign keys', () => {
+    const clean = createTestLedgerFixture();
     const seedCheck = deduplicateDatabase(clean);
     expect(seedCheck.totalRemoved).toBe(0);
 
     // Inject duplicates across every table
-    const dirty = createSeedDatabase();
+    const dirty = createTestLedgerFixture();
     dirty.publications.push({ ...dirty.publications[0], id: 'dinakaran-dup' });
     dirty.rateRules.push({ ...dirty.rateRules[0], id: 'rate-dup-1', ratePaise: 800 });
     dirty.parties.push({ ...dirty.parties[0], id: 'neel-dup' });
     dirty.purchases.push({
       id: 'pur-dup',
-      date: LEDGER_SEED_DATE,
+      date: TEST_LEDGER_DATE,
       publicationId: 'dinakaran-dup',
       quantity: 90,
       updatedAt: '2026-12-01T12:00:00.000Z',
     });
     dirty.supplies.push({
       id: 'sup-dup',
-      date: LEDGER_SEED_DATE,
+      date: TEST_LEDGER_DATE,
       partyId: 'neel-dup',
       publicationId: 'dinakaran-dup',
       quantity: 20,
       updatedAt: '2026-12-01T12:00:00.000Z',
     });
     dirty.returns.push(
-      { id: 'ret-1', date: LEDGER_SEED_DATE, partyId: 'neelakandan', publicationId: 'dinakaran', quantity: 2, updatedAt: '2026-12-01T08:00:00.000Z' },
-      { id: 'ret-2', date: LEDGER_SEED_DATE, partyId: 'neel-dup', publicationId: 'dinakaran-dup', quantity: 4, updatedAt: '2026-12-01T09:00:00.000Z' }
+      { id: 'ret-1', date: TEST_LEDGER_DATE, partyId: 'neelakandan', publicationId: 'dinakaran', quantity: 2, updatedAt: '2026-12-01T08:00:00.000Z' },
+      { id: 'ret-2', date: TEST_LEDGER_DATE, partyId: 'neel-dup', publicationId: 'dinakaran-dup', quantity: 4, updatedAt: '2026-12-01T09:00:00.000Z' }
     );
     dirty.payments.push({ ...dirty.payments[0], id: 'pay-dup' });
     dirty.cashHeads.push({ ...dirty.cashHeads[0], id: 'head-dup' });
@@ -255,7 +269,7 @@ describe('Integer paise math and configurable rules', () => {
 
     // Exact ledger acceptance totals remain intact after deduplication
     const stock = computeStockSummary(
-      LEDGER_SEED_DATE,
+      TEST_LEDGER_DATE,
       res.db.publications,
       res.db.purchases,
       res.db.supplies,
@@ -266,12 +280,12 @@ describe('Integer paise math and configurable rules', () => {
     );
     expect(stock.totalBalanceValuePaise).toBe(124100);
     const neel = res.db.parties.find((p) => p.id === 'neelakandan')!;
-    expect(computePartyBill(neel, LEDGER_SEED_DATE, { ...res.db, returns: [] }).newBalancePaise).toBe(149500);
+    expect(computePartyBill(neel, TEST_LEDGER_DATE, { ...res.db, returns: [] }).newBalancePaise).toBe(149500);
 
     // Duplicate backup snapshots collapsed
     const bakCheck = deduplicateBackups([
       { id: 'b1', createdAt: '2026-12-01T10:00:00Z', label: 'A', reason: 'manual', schemaVersion: 1, data: clean },
-      { id: 'b2', createdAt: '2026-12-01T11:00:00Z', label: 'B', reason: 'manual', schemaVersion: 1, data: createSeedDatabase() },
+      { id: 'b2', createdAt: '2026-12-01T11:00:00Z', label: 'B', reason: 'manual', schemaVersion: 1, data: createTestLedgerFixture() },
     ]);
     expect(bakCheck.snapshots).toHaveLength(1);
     expect(bakCheck.removed).toBe(1);

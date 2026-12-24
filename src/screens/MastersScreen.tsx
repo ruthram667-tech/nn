@@ -9,6 +9,7 @@ import {
 } from '../domain/money';
 import type { Party, Publication, WeekdayIndex } from '../domain/types';
 import { STRINGS, pickText, pubLabel, weekdayLabel } from '../i18n/strings';
+import { getTodayISO } from '../db/storage';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
 
@@ -24,7 +25,7 @@ export const MastersScreen: React.FC = () => {
 
   // Rate rule form state
   const [ratePubId, setRatePubId] = useState(db.publications[0]?.id ?? 'dinakaran');
-  const [rateEffective, setRateEffective] = useState('2026-12-01');
+  const [rateEffective, setRateEffective] = useState(() => getTodayISO());
   const [rateWeekday, setRateWeekday] = useState<string>('all');
   const [rateRupees, setRateRupees] = useState('8');
   const [rateLabel, setRateLabel] = useState('');
@@ -122,7 +123,7 @@ export const MastersScreen: React.FC = () => {
       commissionBps: percentToBps(pComm),
       publicationCommissionBps: pPubComm,
       openingBalancePaise: rupeesToPaise(pOpening),
-      openingBalanceDate: existing?.openingBalanceDate ?? '2026-12-01',
+      openingBalanceDate: existing?.openingBalanceDate ?? getTodayISO(),
       defaultQty: pDefaults,
       sortOrder: existing?.sortOrder ?? db.parties.length + 1,
       active: existing?.active ?? true,

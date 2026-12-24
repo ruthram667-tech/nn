@@ -39,7 +39,7 @@ export const SettingsScreen: React.FC = () => {
     createManualBackup,
     restoreFromDatabase,
     removeDuplicateData,
-    resetToSeedData,
+    clearAllData,
     notify,
   } = useApp();
 
@@ -391,20 +391,12 @@ export const SettingsScreen: React.FC = () => {
                 />
                 {pickText(language, 'PIN பாதுகாப்பு இயக்கு', 'Enable local PIN protection')}
               </label>
-              <div className="pt-2">
-                <div className="mb-1 text-xs font-semibold text-[var(--ink-secondary)]">
-                  {pickText(language, 'பூட்டு அடிப்படை தேதி (Cutoff)', 'Lock cutoff mode')}
-                </div>
-                <select
-                  value={db.settings.referenceDateMode}
-                  onChange={(e) =>
-                    updateSettings({ referenceDateMode: e.target.value as 'system' | 'ledger' })
-                  }
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm"
-                >
-                  <option value="ledger">01-12-2026 (Ledger Seed Demo)</option>
-                  <option value="system">{pickText(language, 'இன்றைய கணினி தேதி', 'System Today')}</option>
-                </select>
+              <div className="pt-2 text-xs text-[var(--ink-muted)]">
+                {pickText(
+                  language,
+                  'பூட்டு அடிப்படை தேதி: இன்றைய கணினி தேதி',
+                  'Lock cutoff mode: System Today'
+                )}
               </div>
             </div>
           </Card>
@@ -494,17 +486,17 @@ export const SettingsScreen: React.FC = () => {
                     window.confirm(
                       pickText(
                         language,
-                        '01-12-2026 சரிபார்க்கப்பட்ட மாதிரி லெட்ஜர் தரவிற்கு மீட்டமைக்கவா?',
-                        'Reset database back to the verified 01-12-2026 ledger seed?'
+                        'அனைத்து முகவர்கள், வரவு, வழங்கல், திருப்பம், பில், ரொக்கப் புத்தகம் மற்றும் காப்புநகல் தரவுகளையும் நிரந்தரமாக அழிக்கவா?',
+                        'Permanently clear ALL ledger entries, parties, bills, cash book entries, audit logs, and local snapshots?'
                       )
                     )
                   ) {
-                    resetToSeedData();
+                    clearAllData();
                   }
                 }}
               >
                 <RotateCcw className="h-4 w-4" />
-                {pickText(language, '01-12-2026 விதை தரவு', 'Reset to 01-12-2026 Seed')}
+                {pickText(language, 'அனைத்து தரவையும் அழி', 'Clear All Ledger Data')}
               </Button>
               <input
                 ref={fileInputRef}

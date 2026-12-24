@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatDateIN, getWeekdayFromISO, shiftDateISO } from './domain/calculations';
-import { LEDGER_SEED_DATE } from './domain/seed';
+import { getTodayISO } from './db/storage';
 import type { ScreenId, TextScale } from './domain/types';
 import { STRINGS, pickText, weekdayLabel } from './i18n/strings';
 import { AppProvider, useApp } from './state/AppContext';
@@ -250,13 +250,13 @@ const AppShell: React.FC = () => {
               </button>
             </div>
 
-            {selectedDate !== LEDGER_SEED_DATE && (
+            {selectedDate !== getTodayISO() && (
               <button
                 type="button"
-                onClick={() => setSelectedDate(LEDGER_SEED_DATE)}
+                onClick={() => setSelectedDate(getTodayISO())}
                 className="hidden cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-white sm:inline-flex"
               >
-                {formatDateIN(LEDGER_SEED_DATE)}
+                {STRINGS.today[language]} ({formatDateIN(getTodayISO())})
               </button>
             )}
 

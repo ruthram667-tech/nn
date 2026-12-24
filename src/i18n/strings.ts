@@ -62,7 +62,6 @@ export const STRINGS = {
   lockApp: { ta: 'திரையை பூட்டு', en: 'Lock Screen' },
   saved: { ta: 'சேமிக்கப்பட்டது', en: 'Saved' },
   today: { ta: 'இன்று', en: 'Today' },
-  ledgerDay: { ta: '01-12-2026', en: '01-12-2026' },
   prevDay: { ta: 'முந்தைய நாள்', en: 'Prev Day' },
   nextDay: { ta: 'அடுத்த நாள்', en: 'Next Day' },
   confirmBadge: { ta: 'உறுதிப்படுத்தவும்', en: 'CONFIRM' },
@@ -122,14 +121,6 @@ export const STRINGS = {
       en: 'Some rules from the specification are marked [CONFIRM]. Every one is configurable inside Settings.',
     },
     reviewSettings: { ta: 'அமைப்புகளில் சரிபார்க்க', en: 'Review in Settings' },
-    ledgerCheckTitle: {
-      ta: '01-12-2026 லெட்ஜர் சரிபார்ப்பு',
-      en: '01-12-2026 Real Ledger Verification',
-    },
-    ledgerCheckOk: {
-      ta: 'வழங்கல், வரவு, இருப்பு மதிப்பு ₹1,241 மற்றும் நீலகண்டன் பாக்கி ₹1,495 — அனைத்தும் சரியாகப் பொருந்துகின்றன!',
-      en: 'Supply, received, stock value ₹1,241, and Neelakandan balance ₹1,495 all match the real ledger exactly!',
-    },
     stockSnapshot: { ta: 'நாளிதழ் வாரியான இருப்பு', en: 'Publication Stock Snapshot' },
     topDues: { ta: 'பாக்கி உள்ள முகவர்கள்', en: 'Top Party Dues' },
   },

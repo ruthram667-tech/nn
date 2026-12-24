@@ -15,10 +15,10 @@ import type {
   ScreenId,
   TextScale,
 } from '../domain/types';
-import { LEDGER_SEED_DATE, createSeedDatabase, hashPinSync } from '../domain/seed';
+import { createEmptyDatabase, hashPinSync } from '../domain/seed';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
-import { getTodayISO, saveBackupsToStorage } from '../db/storage';
+import { clearAllStorage, getTodayISO, saveBackupsToStorage } from '../db/storage';
 import { downloadJsonBackup } from '../utils/export';
 import { pickText } from '../i18n/strings';
 
@@ -79,7 +79,7 @@ interface AppContextValue {
   createManualBackup: (downloadFile?: boolean) => void;
   restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => void;
   removeDuplicateData: () => number;
-  resetToSeedData: () => void;
+  clearAllData: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -106,8 +106,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [language, setLanguageState] = useState<Language>(db.settings.defaultLanguage);
   const [textScale, setTextScaleState] = useState<TextScale>(db.settings.textScale);
   const [activeScreen, setActiveScreen] = useState<ScreenId>('dashboard');
-  // Start on 01-12-2026 ledger seed date so users immediately see the verified real data
-  const [selectedDate, setSelectedDate] = useState<string>(LEDGER_SEED_DATE);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
   // Start unlocked on first visit so the website is immediately inspectable; Lock button locks anytime.
   const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
   const [unlockedDates, setUnlockedDates] = useState<string[]>([]);
@@ -158,8 +157,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [db]);
 
-  const referenceCutoffDate =
-    db.settings.referenceDateMode === 'ledger' ? LEDGER_SEED_DATE : getTodayISO();
+  const referenceCutoffDate = getTodayISO();
 
   const isDateLocked = useMemo(() => {
     if (!db.settings.lockPastDays) return false;
@@ -944,11 +942,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return total;
   }, [backups, db, language, notify]);
 
-  const resetToSeedData = useCallback(() => {
-    const fresh = createSeedDatabase();
-    restoreFromDatabase(fresh, '01-12-2026 Verified Seed');
-    setSelectedDate(LEDGER_SEED_DATE);
-  }, [restoreFromDatabase]);
+  const clearAllData = useCallback(() => {
+    clearAllStorage();
+    const empty = createEmptyDatabase();
+    setDb(empty);
+    setBackups([]);
+    setLanguageState(empty.settings.defaultLanguage);
+    setTextScaleState(empty.settings.textScale);
+    setUnlockedDates([]);
+    setSelectedDate(getTodayISO());
+    notify(
+      pickText(
+        language,
+        'அனைத்து லெட்ஜர் தரவுகளும் நீக்கப்பட்டன',
+        'All ledger data cleared'
+      ),
+      'info'
+    );
+  }, [language, notify]);
 
   // Global keyboard shortcuts (Alt+1..0 for navigation, Alt+L for language toggle)
   useEffect(() => {
@@ -1026,7 +1037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     createManualBackup,
     restoreFromDatabase,
     removeDuplicateData,
-    resetToSeedData,
+    clearAllData,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

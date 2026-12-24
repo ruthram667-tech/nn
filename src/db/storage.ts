@@ -1,9 +1,11 @@
 import type { BackupSnapshot, LedgerDatabase } from '../domain/types';
-import { CURRENT_SCHEMA_VERSION, createDefaultSettings, createSeedDatabase } from '../domain/seed';
+import { CURRENT_SCHEMA_VERSION, createDefaultSettings, createEmptyDatabase } from '../domain/seed';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 
-export const DB_STORAGE_KEY = 'tn_news_agency_db_v1';
-export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v1';
+// v2 starts completely clean (zero seeded/sample ledger data) and purges legacy v1 keys.
+export const DB_STORAGE_KEY = 'tn_news_agency_db_v2';
+export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v2';
+const LEGACY_KEYS = ['tn_news_agency_db_v1', 'tn_news_agency_backups_v1'];
 export const MAX_LOCAL_BACKUPS = 14;
 
 /**
@@ -82,17 +84,31 @@ export function validateBackupPayload(payload: unknown): { ok: true; db: LedgerD
 
 export function loadDatabaseFromStorage(): LedgerDatabase {
   try {
+    for (const key of LEGACY_KEYS) {
+      window.localStorage.removeItem(key);
+    }
     const raw = window.localStorage.getItem(DB_STORAGE_KEY);
     if (!raw) {
-      const seed = createSeedDatabase();
-      saveDatabaseToStorage(seed);
-      return seed;
+      const empty = createEmptyDatabase();
+      saveDatabaseToStorage(empty);
+      return empty;
     }
     const parsed = JSON.parse(raw);
     return runMigrations(parsed);
   } catch {
-    const seed = createSeedDatabase();
-    return seed;
+    return createEmptyDatabase();
+  }
+}
+
+export function clearAllStorage(): void {
+  try {
+    for (const key of LEGACY_KEYS) {
+      window.localStorage.removeItem(key);
+    }
+    window.localStorage.removeItem(DB_STORAGE_KEY);
+    window.localStorage.removeItem(BACKUPS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors cleanly
   }
 }
 
