@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Info, Plus, Trash2 } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Info, Pencil, Plus, Trash2 } from 'lucide-react';
 import { computeCashBookSummary, formatDateIN, getMonthEndISO } from '../domain/calculations';
-import { formatINR, rupeesToPaise } from '../domain/money';
-import type { CashBookHead } from '../domain/types';
+import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
+import type { CashBookEntry, CashBookHead } from '../domain/types';
 import { STRINGS, pickText } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, DayLockBanner, PageHeader, StatCard } from '../components/ui';
@@ -14,8 +14,11 @@ export const CashBookScreen: React.FC = () => {
     selectedDate,
     isDateLocked,
     addCashEntry,
+    updateCashEntry,
     deleteCashEntry,
     upsertCashHead,
+    deleteCashHead,
+    updateSettings,
     notify,
     setActiveScreen,
   } = useApp();
@@ -23,12 +26,15 @@ export const CashBookScreen: React.FC = () => {
   const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
   const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
   const [filterHeadId, setFilterHeadId] = useState<string>('all');
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [entryDate, setEntryDate] = useState<string>(selectedDate);
   const [type, setType] = useState<'income' | 'expense'>('expense');
   const [headId, setHeadId] = useState<string>(db.cashHeads[1]?.id ?? db.cashHeads[0]?.id ?? '');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
 
   const [showNewHead, setShowNewHead] = useState(false);
+  const [editingHeadId, setEditingHeadId] = useState<string | null>(null);
   const [newHeadTa, setNewHeadTa] = useState('');
   const [newHeadEn, setNewHeadEn] = useState('');
   const [newHeadCategory, setNewHeadCategory] = useState<CashBookHead['category']>('other');
@@ -64,14 +70,35 @@ export const CashBookScreen: React.FC = () => {
       notify(pickText(language, 'தலைப்பு மற்றும் சரியான தொகையை உள்ளிடவும்', 'Select head and valid amount'), 'warning');
       return;
     }
+    const desc =
+      description.trim() ||
+      pickText(language, headById.get(headId)?.nameTa ?? '', headById.get(headId)?.nameEn ?? '');
+    if (editingEntryId) {
+      const existing = db.cashEntries.find((c) => c.id === editingEntryId);
+      if (
+        existing &&
+        updateCashEntry({
+          ...existing,
+          date: entryDate || selectedDate,
+          type,
+          headId,
+          description: desc,
+          amountPaise: paise,
+        })
+      ) {
+        setEditingEntryId(null);
+        setAmount('');
+        setDescription('');
+        notify(pickText(language, 'ரொக்கப் பதிவு புதுப்பிக்கப்பட்டது', 'Cash entry updated'), 'success');
+      }
+      return;
+    }
     if (
       addCashEntry({
-        date: selectedDate,
+        date: entryDate || selectedDate,
         type,
         headId,
-        description:
-          description.trim() ||
-          pickText(language, headById.get(headId)?.nameTa ?? '', headById.get(headId)?.nameEn ?? ''),
+        description: desc,
         amountPaise: paise,
       })
     ) {
@@ -81,10 +108,19 @@ export const CashBookScreen: React.FC = () => {
     }
   };
 
+  const loadEntryForEdit = (entry: CashBookEntry) => {
+    setEditingEntryId(entry.id);
+    setEntryDate(entry.date);
+    setType(entry.type);
+    setHeadId(entry.headId);
+    setAmount(paiseToRupeesInput(entry.amountPaise));
+    setDescription(entry.description);
+  };
+
   const handleAddHead = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHeadTa.trim() && !newHeadEn.trim()) return;
-    const id = `head-${Date.now()}`;
+    const id = editingHeadId ?? `head-${Date.now()}`;
     upsertCashHead({
       id,
       nameTa: newHeadTa.trim() || newHeadEn.trim(),
@@ -94,10 +130,15 @@ export const CashBookScreen: React.FC = () => {
       active: true,
     });
     setHeadId(id);
+    setEditingHeadId(null);
     setNewHeadTa('');
     setNewHeadEn('');
-    setShowNewHead(false);
-    notify(pickText(language, 'புதிய தலைப்பு சேர்க்கப்பட்டது', 'Added new cash head'), 'success');
+    notify(
+      editingHeadId
+        ? pickText(language, 'தலைப்பு புதுப்பிக்கப்பட்டது', 'Cash head updated')
+        : pickText(language, 'புதிய தலைப்பு சேர்க்கப்பட்டது', 'Added new cash head'),
+      'success'
+    );
   };
 
   return (
@@ -127,10 +168,21 @@ export const CashBookScreen: React.FC = () => {
 
       {/* Summary KPIs */}
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard
-          label={STRINGS.cashbook.openingCash[language]}
-          value={formatINR(summary.openingBalancePaise)}
-        />
+        <Card className="p-4">
+          <div className="text-xs font-semibold text-[var(--ink-secondary)]">
+            {STRINGS.cashbook.openingCash[language]} (₹)
+          </div>
+          <input
+            type="number"
+            step="0.01"
+            value={db.settings.cashBookOpeningBalancePaise === 0 ? '' : paiseToRupeesInput(db.settings.cashBookOpeningBalancePaise)}
+            placeholder="0"
+            onChange={(e) =>
+              updateSettings({ cashBookOpeningBalancePaise: rupeesToPaise(e.target.value) }, 'Updated cash book opening balance')
+            }
+            className="tabular-nums mt-2 w-full rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-paper)] px-2.5 py-1 text-xl font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+          />
+        </Card>
         <StatCard
           label={STRINGS.cashbook.income[language]}
           value={formatINR(summary.totalIncomePaise)}
@@ -154,50 +206,97 @@ export const CashBookScreen: React.FC = () => {
       <Card className="mb-5 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="text-sm font-bold text-[var(--ink-primary)]">
-            {STRINGS.cashbook.addEntry[language]} ({formatDateIN(selectedDate)})
+            {editingEntryId
+              ? pickText(language, 'ரொக்கப் பதிவை திருத்து', 'Edit Cash Entry')
+              : `${STRINGS.cashbook.addEntry[language]} (${formatDateIN(selectedDate)})`}
           </div>
-          <Button size="sm" variant="ghost" onClick={() => setShowNewHead((s) => !s)}>
-            <Plus className="h-3.5 w-3.5" />
-            {STRINGS.cashbook.addHead[language]}
-          </Button>
+          <div className="flex gap-1.5">
+            {editingEntryId && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEditingEntryId(null);
+                  setAmount('');
+                  setDescription('');
+                }}
+              >
+                {STRINGS.cancel[language]}
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => setShowNewHead((s) => !s)}>
+              <Plus className="h-3.5 w-3.5" />
+              {pickText(language, 'தலைப்புகள்', 'Manage Heads')}
+            </Button>
+          </div>
         </div>
 
         {showNewHead && (
-          <form
-            onSubmit={handleAddHead}
-            className="mb-4 grid gap-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3 sm:grid-cols-12"
-          >
-            <input
-              type="text"
-              placeholder={pickText(language, 'தலைப்பு (தமிழ்)', 'Head name (Tamil)')}
-              value={newHeadTa}
-              onChange={(e) => setNewHeadTa(e.target.value)}
-              className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
-            />
-            <input
-              type="text"
-              placeholder={pickText(language, 'Head name (English)', 'Head name (English)')}
-              value={newHeadEn}
-              onChange={(e) => setNewHeadEn(e.target.value)}
-              className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
-            />
-            <select
-              value={newHeadCategory}
-              onChange={(e) => setNewHeadCategory(e.target.value as CashBookHead['category'])}
-              className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm sm:col-span-2"
-            >
-              <option value="bank">Bank</option>
-              <option value="hand_loan">Hand Loan</option>
-              <option value="person">Person</option>
-              <option value="place">Place</option>
-              <option value="collection">Collection</option>
-              <option value="expense">Expense</option>
-              <option value="other">Other</option>
-            </select>
-            <Button type="submit" size="sm" variant="primary" className="sm:col-span-2">
-              {STRINGS.save[language]}
-            </Button>
-          </form>
+          <div className="mb-4 space-y-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3">
+            <form onSubmit={handleAddHead} className="grid gap-2 sm:grid-cols-12">
+              <input
+                type="text"
+                placeholder={pickText(language, 'தலைப்பு (தமிழ்)', 'Head name (Tamil)')}
+                value={newHeadTa}
+                onChange={(e) => setNewHeadTa(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
+              />
+              <input
+                type="text"
+                placeholder={pickText(language, 'Head name (English)', 'Head name (English)')}
+                value={newHeadEn}
+                onChange={(e) => setNewHeadEn(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
+              />
+              <select
+                value={newHeadCategory}
+                onChange={(e) => setNewHeadCategory(e.target.value as CashBookHead['category'])}
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm sm:col-span-2"
+              >
+                <option value="bank">Bank</option>
+                <option value="hand_loan">Hand Loan</option>
+                <option value="person">Person</option>
+                <option value="place">Place</option>
+                <option value="collection">Collection</option>
+                <option value="expense">Expense</option>
+                <option value="other">Other</option>
+              </select>
+              <Button type="submit" size="sm" variant="primary" className="sm:col-span-2">
+                {editingHeadId ? STRINGS.save[language] : STRINGS.add[language]}
+              </Button>
+            </form>
+            <div className="flex flex-wrap gap-1.5">
+              {db.cashHeads.map((h) => (
+                <div
+                  key={h.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-white px-2.5 py-1 text-xs"
+                >
+                  <span className="font-semibold">{language === 'ta' ? h.nameTa : h.nameEn}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingHeadId(h.id);
+                      setNewHeadTa(h.nameTa);
+                      setNewHeadEn(h.nameEn);
+                      setNewHeadCategory(h.category);
+                    }}
+                    className="cursor-pointer text-[var(--accent-primary)]"
+                    aria-label="Edit head"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteCashHead(h.id)}
+                    className="cursor-pointer text-[var(--accent-danger)]"
+                    aria-label="Delete head"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         <form onSubmit={handleAddEntry} className="grid gap-3 sm:grid-cols-12">
@@ -267,9 +366,9 @@ export const CashBookScreen: React.FC = () => {
             />
           </div>
           <div className="flex items-end sm:col-span-2">
-            <Button type="submit" variant="primary" className="w-full" disabled={isDateLocked}>
-              {STRINGS.add[language]}
-            </Button>
+                <Button type="submit" variant="primary" className="w-full" disabled={isDateLocked}>
+                  {editingEntryId ? STRINGS.save[language] : STRINGS.add[language]}
+                </Button>
           </div>
         </form>
       </Card>
@@ -316,7 +415,7 @@ export const CashBookScreen: React.FC = () => {
                 <th className="px-3 py-2.5 text-left">{STRINGS.cashbook.description[language]}</th>
                 <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.income[language]}</th>
                 <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.expense[language]}</th>
-                <th className="w-12 px-2 py-2.5" />
+                <th className="w-24 px-2 py-2.5" />
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-ledger)]">
@@ -346,7 +445,15 @@ export const CashBookScreen: React.FC = () => {
                     <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-danger)]">
                       {entry.type === 'expense' ? formatINR(entry.amountPaise) : '—'}
                     </td>
-                    <td className="px-2 py-2.5 text-center">
+                    <td className="px-2 py-2.5 text-center whitespace-nowrap">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => loadEntryForEdit(entry)}
+                        aria-label="Edit cash entry"
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { IndianRupee, Printer, Trash2 } from 'lucide-react';
+import { IndianRupee, Pencil, Printer, Trash2 } from 'lucide-react';
 import {
   computeAllPartyBillsForDate,
   computePartyBill,
@@ -9,6 +9,8 @@ import {
   bpsToPercentLabel,
   formatINR,
   formatQty,
+  paiseToRupeesInput,
+  percentToBps,
   rupeesToPaise,
 } from '../domain/money';
 import type { PaymentEntry, PrinterMode } from '../domain/types';
@@ -18,7 +20,21 @@ import { printWithMode } from '../utils/export';
 import { Badge, Button, Card, DayLockBanner, PageHeader } from '../components/ui';
 
 export const PartyBillsScreen: React.FC = () => {
-  const { db, language, selectedDate, isDateLocked, addPayment, deletePayment, notify, setActiveScreen } = useApp();
+  const {
+    db,
+    language,
+    selectedDate,
+    isDateLocked,
+    addPayment,
+    updatePayment,
+    deletePayment,
+    setSupplyQty,
+    setReturnQty,
+    upsertParty,
+    upsertRateRule,
+    notify,
+    setActiveScreen,
+  } = useApp();
 
   const billableParties = useMemo(
     () =>
@@ -35,6 +51,8 @@ export const PartyBillsScreen: React.FC = () => {
   const [payAmount, setPayAmount] = useState('');
   const [payMode, setPayMode] = useState<PaymentEntry['mode']>('cash');
   const [payNote, setPayNote] = useState('');
+  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
+  const [showAllPubLines, setShowAllPubLines] = useState(true);
 
   const allBills = useMemo(() => computeAllPartyBillsForDate(selectedDate, db), [selectedDate, db]);
 
@@ -52,6 +70,24 @@ export const PartyBillsScreen: React.FC = () => {
     const paise = rupeesToPaise(payAmount);
     if (paise <= 0) {
       notify(pickText(language, 'சரியான தொகையை உள்ளிடவும்', 'Enter a valid amount'), 'warning');
+      return;
+    }
+    if (editingPaymentId) {
+      const existing = db.payments.find((p) => p.id === editingPaymentId);
+      if (
+        existing &&
+        updatePayment({
+          ...existing,
+          amountPaise: paise,
+          mode: payMode,
+          note: payNote.trim() || undefined,
+        })
+      ) {
+        setEditingPaymentId(null);
+        setPayAmount('');
+        setPayNote('');
+        notify(pickText(language, 'வசூல் புதுப்பிக்கப்பட்டது', 'Payment updated'), 'success');
+      }
       return;
     }
     if (
@@ -191,10 +227,29 @@ export const PartyBillsScreen: React.FC = () => {
                   {STRINGS.bills.billPreviewThermal[language]}
                 </button>
               </div>
-              <Badge tone="neutral">
-                {pickText(language, 'கழிவு விகிதம்', 'Commission')}:{' '}
-                {bpsToPercentLabel(bill.party.commissionBps)}%
-              </Badge>
+              <label className="no-print inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={showAllPubLines}
+                  onChange={(e) => setShowAllPubLines(e.target.checked)}
+                  className="accent-[var(--accent-primary)]"
+                />
+                {pickText(language, 'எல்லா நாளிதழ்களை திருத்த', 'Edit all publications')}
+              </label>
+              <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-xs font-semibold">
+                {pickText(language, 'கழிவு %:', 'Comm %:')}
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.25"
+                  value={bpsToPercentLabel(bill.party.commissionBps)}
+                  onChange={(e) =>
+                    upsertParty({ ...bill.party, commissionBps: percentToBps(e.target.value) })
+                  }
+                  className="tabular-nums w-14 bg-transparent text-right font-bold outline-none"
+                />
+              </label>
             </div>
 
             {/* Bill View: A4 or 80mm Thermal */}
@@ -309,12 +364,55 @@ export const PartyBillsScreen: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-[var(--border-ledger)]">
                       {bill.lines
-                        .filter((l) => l.suppliedQty > 0 || l.returnedQty > 0)
+                        .filter((l) => showAllPubLines || l.suppliedQty > 0 || l.returnedQty > 0)
                         .map((l) => (
                           <tr key={l.publication.id}>
                             <td className="px-4 py-2 font-semibold">{pubLabel(l.publication, language)}</td>
-                            <td className="tabular-nums px-3 py-2 text-right">{formatQty(l.suppliedQty)}</td>
-                            <td className="tabular-nums px-3 py-2 text-right">{formatINR(l.ratePaise)}</td>
+                            <td className="tabular-nums px-2 py-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                disabled={isDateLocked}
+                                value={l.suppliedQty === 0 ? '' : l.suppliedQty}
+                                placeholder="0"
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  setSupplyQty(
+                                    selectedDate,
+                                    bill.party.id,
+                                    l.publication.id,
+                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
+                                  )
+                                }
+                                className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                              />
+                              <span className="print-only tabular-nums">{formatQty(l.suppliedQty)}</span>
+                            </td>
+                            <td className="tabular-nums px-2 py-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                disabled={isDateLocked}
+                                value={l.ratePaise === 0 ? '' : paiseToRupeesInput(l.ratePaise)}
+                                placeholder="0"
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) => {
+                                  const paise = rupeesToPaise(e.target.value);
+                                  upsertRateRule({
+                                    id: `rate-${l.publication.id}-${selectedDate}`,
+                                    publicationId: l.publication.id,
+                                    effectiveFrom: selectedDate,
+                                    weekday: null,
+                                    ratePaise: paise,
+                                    isConfirmed: paise > 0,
+                                  });
+                                }}
+                                className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                              />
+                              <span className="print-only tabular-nums">{formatINR(l.ratePaise)}</span>
+                            </td>
                             <td className="tabular-nums px-3 py-2 text-right font-medium">{formatINR(l.grossPaise)}</td>
                             <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-muted)]">
                               {bpsToPercentLabel(l.commissionBps)}%
@@ -322,15 +420,35 @@ export const PartyBillsScreen: React.FC = () => {
                             <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-secondary)]">
                               −{formatINR(l.commissionPaise)}
                             </td>
-                            <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-secondary)]">
-                              {l.returnedQty > 0 ? `${l.returnedQty} (−${formatINR(l.returnCreditPaise)})` : '—'}
+                            <td className="tabular-nums px-2 py-1.5 text-right text-[var(--ink-secondary)]">
+                              <input
+                                type="number"
+                                min={0}
+                                step={1}
+                                disabled={isDateLocked}
+                                value={l.returnedQty === 0 ? '' : l.returnedQty}
+                                placeholder="0"
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  setReturnQty(
+                                    selectedDate,
+                                    bill.party.id,
+                                    l.publication.id,
+                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
+                                  )
+                                }
+                                className="tabular-nums no-print w-14 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                              />
+                              <span className="print-only tabular-nums">
+                                {l.returnedQty > 0 ? `${l.returnedQty} (−${formatINR(l.returnCreditPaise)})` : '—'}
+                              </span>
                             </td>
                             <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-primary)]">
                               {formatINR(l.netPaise)}
                             </td>
                           </tr>
                         ))}
-                      {bill.totalSuppliedQty === 0 && bill.totalReturnedQty === 0 && (
+                      {!showAllPubLines && bill.totalSuppliedQty === 0 && bill.totalReturnedQty === 0 && (
                         <tr>
                           <td colSpan={8} className="px-4 py-6 text-center text-[var(--ink-muted)]">
                             {pickText(
@@ -368,9 +486,25 @@ export const PartyBillsScreen: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-white p-3.5 text-sm">
-                    <div className="flex justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[var(--ink-secondary)]">{STRINGS.bills.oldBalance[language]}</span>
-                      <span className="tabular-nums font-semibold">{formatINR(bill.previousBalancePaise)}</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={bill.party.openingBalancePaise === 0 ? '' : paiseToRupeesInput(bill.party.openingBalancePaise)}
+                        placeholder="0"
+                        title={pickText(language, 'ஆரம்ப பாக்கி திருத்து', 'Edit party opening balance')}
+                        onChange={(e) =>
+                          upsertParty({
+                            ...bill.party,
+                            openingBalancePaise: rupeesToPaise(e.target.value),
+                          })
+                        }
+                        className="tabular-nums no-print w-24 rounded border border-[var(--border-ledger)] bg-[var(--bg-paper)] px-2 py-0.5 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                      />
+                      <span className="print-only tabular-nums font-semibold">
+                        {formatINR(bill.previousBalancePaise)}
+                      </span>
                     </div>
                     <div className="flex justify-between font-bold">
                       <span>{STRINGS.bills.totalDue[language]}</span>
@@ -440,10 +574,24 @@ export const PartyBillsScreen: React.FC = () => {
                     className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm"
                   />
                 </div>
-                <div className="flex items-end sm:col-span-2">
+                <div className="flex items-end gap-1.5 sm:col-span-2">
                   <Button type="submit" variant="primary" className="w-full" disabled={isDateLocked}>
-                    {STRINGS.add[language]}
+                    {editingPaymentId ? STRINGS.save[language] : STRINGS.add[language]}
                   </Button>
+                  {editingPaymentId && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setEditingPaymentId(null);
+                        setPayAmount('');
+                        setPayNote('');
+                      }}
+                    >
+                      ×
+                    </Button>
+                  )}
                 </div>
               </form>
 
@@ -469,15 +617,31 @@ export const PartyBillsScreen: React.FC = () => {
                             <span className="ml-2 text-xs text-[var(--ink-secondary)]">{p.note}</span>
                           )}
                         </div>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={isDateLocked}
-                          onClick={() => deletePayment(p.id)}
-                          aria-label="Delete payment"
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
-                        </Button>
+                        <div className="flex items-center gap-0.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={isDateLocked}
+                            onClick={() => {
+                              setEditingPaymentId(p.id);
+                              setPayAmount(paiseToRupeesInput(p.amountPaise));
+                              setPayMode(p.mode);
+                              setPayNote(p.note ?? '');
+                            }}
+                            aria-label="Edit payment"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={isDateLocked}
+                            onClick={() => deletePayment(p.id)}
+                            aria-label="Delete payment"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
+                          </Button>
+                        </div>
                       </div>
                     ))}
                   </div>

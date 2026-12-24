@@ -15,13 +15,13 @@ import {
   computeStockSummary,
   formatDateIN,
 } from '../domain/calculations';
-import { formatINR, formatQty } from '../domain/money';
+import { formatINR, formatQty, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import { STRINGS, partyLabel, pickText, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, DayLockBanner, PageHeader, StatCard } from '../components/ui';
 
 export const DashboardScreen: React.FC = () => {
-  const { db, language, selectedDate, setActiveScreen } = useApp();
+  const { db, language, selectedDate, isDateLocked, setActiveScreen, setPurchaseQty, upsertRateRule } = useApp();
 
   const stock = useMemo(
     () =>
@@ -225,10 +225,51 @@ export const DashboardScreen: React.FC = () => {
                         </Badge>
                       )}
                     </td>
-                    <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-secondary)]">
-                      {r.isRateConfirmed ? formatINR(r.ratePaise) : '—'}
+                    <td className="tabular-nums px-3 py-1.5 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        disabled={isDateLocked}
+                        value={r.ratePaise === 0 ? '' : paiseToRupeesInput(r.ratePaise)}
+                        placeholder="0"
+                        aria-label={`${r.publication.nameEn} rate`}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const paise = rupeesToPaise(e.target.value);
+                          upsertRateRule({
+                            id: r.rateRule?.id ?? `rate-${r.publication.id}-${selectedDate}`,
+                            publicationId: r.publication.id,
+                            effectiveFrom: r.rateRule?.effectiveFrom ?? selectedDate,
+                            weekday: r.rateRule?.weekday ?? null,
+                            ratePaise: paise,
+                            isConfirmed: paise > 0,
+                          });
+                        }}
+                        className="tabular-nums w-20 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-right text-sm font-medium focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-[var(--bg-subtle)]"
+                      />
                     </td>
-                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.receivedQty)}</td>
+                    <td className="tabular-nums px-3 py-1.5 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        disabled={isDateLocked}
+                        value={r.receivedQty === 0 ? '' : r.receivedQty}
+                        placeholder="0"
+                        aria-label={`${r.publication.nameEn} received`}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setPurchaseQty(
+                            selectedDate,
+                            r.publication.id,
+                            raw === '' ? 0 : parseInt(raw, 10) || 0
+                          );
+                        }}
+                        className="tabular-nums w-20 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-[var(--bg-subtle)]"
+                      />
+                    </td>
                     <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.suppliedQty)}</td>
                     <td
                       className={`tabular-nums px-3 py-2 text-right font-semibold ${

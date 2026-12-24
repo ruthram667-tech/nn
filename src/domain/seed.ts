@@ -35,7 +35,7 @@ export function createDefaultSettings(): AgencySettings {
     phone: '',
     pinEnabled: true,
     pinHash: hashPinSync(DEFAULT_DEMO_PIN),
-    lockPastDays: true,
+    lockPastDays: false,
     referenceDateMode: 'system',
     platformTarget: 'web_pwa',
     billingCycle: 'daily',

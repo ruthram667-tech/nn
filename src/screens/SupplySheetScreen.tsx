@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Copy, Home, Keyboard, Printer, Search, Sparkles, Trash2 } from 'lucide-react';
+import { Copy, Home, Keyboard, Plus, Printer, Search, Sparkles, Trash2 } from 'lucide-react';
 import {
   computeStockSummary,
   findPreviousSupplyDate,
@@ -18,6 +18,8 @@ export const SupplySheetScreen: React.FC = () => {
     selectedDate,
     isDateLocked,
     setSupplyQty,
+    setPurchaseQty,
+    upsertParty,
     batchSetSupplies,
     clearDaySupplies,
     setActiveScreen,
@@ -26,6 +28,10 @@ export const SupplySheetScreen: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [showAllPubs, setShowAllPubs] = useState(true);
+  const [showQuickParty, setShowQuickParty] = useState(false);
+  const [quickPartyName, setQuickPartyName] = useState('');
+  const [quickPartyArea, setQuickPartyArea] = useState('');
+  const [quickPartyHome, setQuickPartyHome] = useState(false);
   const cellRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
 
   const pubs = useMemo(() => {
@@ -257,12 +263,81 @@ export const SupplySheetScreen: React.FC = () => {
             />
             {STRINGS.supply.hideInactiveZero[language]} ({db.publications.filter((p) => p.active).length})
           </label>
+          <Button size="sm" variant="primary" onClick={() => setShowQuickParty((v) => !v)}>
+            <Plus className="h-3.5 w-3.5" />
+            {pickText(language, 'முகவர் சேர்க்க', 'Add Party')}
+          </Button>
         </div>
         <div className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)]">
           <Keyboard className="h-3.5 w-3.5" />
           <span>{STRINGS.supply.keyboardHint[language]}</span>
         </div>
       </div>
+
+      {showQuickParty && (
+        <Card className="no-print mb-3 p-3">
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = quickPartyName.trim();
+              if (!name) return;
+              upsertParty({
+                id: `party-${Date.now()}`,
+                nameTa: name,
+                nameEn: name,
+                phone: '',
+                area: quickPartyArea.trim(),
+                isHome: quickPartyHome,
+                isIndividualHouse: quickPartyHome,
+                commissionBps: quickPartyHome ? 0 : 1000,
+                publicationCommissionBps: {},
+                openingBalancePaise: 0,
+                openingBalanceDate: selectedDate,
+                defaultQty: {},
+                sortOrder: db.parties.length + 1,
+                active: true,
+              });
+              setQuickPartyName('');
+              setQuickPartyArea('');
+              setQuickPartyHome(false);
+              setShowQuickParty(false);
+              notify(pickText(language, 'முகவர் சேர்க்கப்பட்டது', 'Party added'), 'success');
+            }}
+          >
+            <input
+              type="text"
+              autoFocus
+              value={quickPartyName}
+              onChange={(e) => setQuickPartyName(e.target.value)}
+              placeholder={pickText(language, 'முகவர் / வழி பெயர்', 'Party / Line Name')}
+              className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm font-medium"
+            />
+            <input
+              type="text"
+              value={quickPartyArea}
+              onChange={(e) => setQuickPartyArea(e.target.value)}
+              placeholder={pickText(language, 'பகுதி (விருப்பம்)', 'Area (optional)')}
+              className="w-40 rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm"
+            />
+            <label className="flex items-center gap-1.5 text-xs font-medium">
+              <input
+                type="checkbox"
+                checked={quickPartyHome}
+                onChange={(e) => setQuickPartyHome(e.target.checked)}
+                className="accent-[var(--accent-primary)]"
+              />
+              {STRINGS.supply.homeTag[language]}
+            </label>
+            <Button type="submit" size="sm" variant="primary">
+              {STRINGS.add[language]}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" onClick={() => setShowQuickParty(false)}>
+              {STRINGS.cancel[language]}
+            </Button>
+          </form>
+        </Card>
+      )}
 
       {/* Print Heading */}
       <div className="print-only mb-3">
@@ -412,11 +487,32 @@ export const SupplySheetScreen: React.FC = () => {
                 <td className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-2">
                   {STRINGS.supply.receivedRow[language]}
                 </td>
-                {pubs.map((pub) => (
-                  <td key={pub.id} className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-center">
-                    {formatQty(stockByPub.get(pub.id)?.receivedQty ?? 0)}
-                  </td>
-                ))}
+                {pubs.map((pub) => {
+                  const recQty = stockByPub.get(pub.id)?.receivedQty ?? 0;
+                  return (
+                    <td key={pub.id} className="tabular-nums border-r border-[var(--border-ledger)] p-1 text-center">
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        disabled={isDateLocked}
+                        value={recQty === 0 ? '' : recQty}
+                        placeholder="0"
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setPurchaseQty(
+                            selectedDate,
+                            pub.id,
+                            raw === '' ? 0 : parseInt(raw, 10) || 0
+                          );
+                        }}
+                        className="tabular-nums no-print w-full min-w-[52px] rounded border border-transparent bg-white/70 px-1 py-1 text-center text-xs font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-transparent"
+                      />
+                      <span className="print-only tabular-nums">{formatQty(recQty)}</span>
+                    </td>
+                  );
+                })}
                 <td className="tabular-nums px-3 py-2 text-right">
                   {formatQty(stock.totalReceivedQty)}
                 </td>

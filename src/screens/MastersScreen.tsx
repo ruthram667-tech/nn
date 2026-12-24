@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, IndianRupee, Plus, Trash2, Users } from 'lucide-react';
+import { BookOpen, IndianRupee, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import {
   bpsToPercentLabel,
   formatINR,
@@ -14,16 +14,27 @@ import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
 
 export const MastersScreen: React.FC = () => {
-  const { db, language, upsertPublication, upsertRateRule, deleteRateRule, upsertParty, notify } =
-    useApp();
+  const {
+    db,
+    language,
+    upsertPublication,
+    deletePublication,
+    upsertRateRule,
+    deleteRateRule,
+    upsertParty,
+    deleteParty,
+    notify,
+  } = useApp();
   const [tab, setTab] = useState<'publications' | 'rates' | 'parties'>('publications');
 
   // Publication form state
+  const [editingPubId, setEditingPubId] = useState<string | null>(null);
   const [pubTa, setPubTa] = useState('');
   const [pubEn, setPubEn] = useState('');
   const [pubShort, setPubShort] = useState('');
 
   // Rate rule form state
+  const [editingRateId, setEditingRateId] = useState<string | null>(null);
   const [ratePubId, setRatePubId] = useState(db.publications[0]?.id ?? 'dinakaran');
   const [rateEffective, setRateEffective] = useState(() => getTodayISO());
   const [rateWeekday, setRateWeekday] = useState<string>('all');
@@ -74,21 +85,27 @@ export const MastersScreen: React.FC = () => {
   const handleAddPub = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pubTa.trim() && !pubEn.trim()) return;
-    const id = `pub-${Date.now()}`;
+    const existing = editingPubId ? db.publications.find((p) => p.id === editingPubId) : undefined;
     const pub: Publication = {
-      id,
+      id: editingPubId ?? `pub-${Date.now()}`,
       nameTa: pubTa.trim() || pubEn.trim(),
       nameEn: pubEn.trim() || pubTa.trim(),
       shortName: pubShort.trim() || (pubEn || pubTa).slice(0, 4),
-      sortOrder: db.publications.length + 1,
-      active: true,
-      rateConfirmed: false,
+      sortOrder: existing?.sortOrder ?? db.publications.length + 1,
+      active: existing?.active ?? true,
+      rateConfirmed: existing?.rateConfirmed ?? false,
     };
     upsertPublication(pub);
+    setEditingPubId(null);
     setPubTa('');
     setPubEn('');
     setPubShort('');
-    notify(pickText(language, 'நாளிதழ் சேர்க்கப்பட்டது', 'Publication added'), 'success');
+    notify(
+      editingPubId
+        ? pickText(language, 'நாளிதழ் புதுப்பிக்கப்பட்டது', 'Publication updated')
+        : pickText(language, 'நாளிதழ் சேர்க்கப்பட்டது', 'Publication added'),
+      'success'
+    );
   };
 
   const handleAddRate = (e: React.FormEvent) => {
@@ -96,7 +113,7 @@ export const MastersScreen: React.FC = () => {
     const paise = rupeesToPaise(rateRupees);
     if (paise < 0 || !ratePubId) return;
     upsertRateRule({
-      id: `rate-${Date.now()}`,
+      id: editingRateId ?? `rate-${Date.now()}`,
       publicationId: ratePubId,
       effectiveFrom: rateEffective,
       weekday: rateWeekday === 'all' ? null : (parseInt(rateWeekday, 10) as WeekdayIndex),
@@ -104,6 +121,7 @@ export const MastersScreen: React.FC = () => {
       isConfirmed: true,
       label: rateLabel.trim() || undefined,
     });
+    setEditingRateId(null);
     setRateLabel('');
     notify(pickText(language, 'விலை சேமிக்கப்பட்டது & உறுதிப்படுத்தப்பட்டது', 'Rate saved & confirmed'), 'success');
   };
@@ -195,9 +213,25 @@ export const MastersScreen: React.FC = () => {
               />
               <Button type="submit" variant="primary" className="sm:col-span-2">
                 <Plus className="h-4 w-4" />
-                {STRINGS.add[language]}
+                {editingPubId ? STRINGS.save[language] : STRINGS.add[language]}
               </Button>
             </form>
+            {editingPubId && (
+              <div className="mt-2 flex justify-end">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditingPubId(null);
+                    setPubTa('');
+                    setPubEn('');
+                    setPubShort('');
+                  }}
+                >
+                  {STRINGS.cancel[language]}
+                </Button>
+              </div>
+            )}
           </Card>
 
           <Card className="overflow-hidden">
@@ -208,7 +242,7 @@ export const MastersScreen: React.FC = () => {
                   <th className="px-4 py-2.5 text-left">{pickText(language, 'தமிழ் பெயர்', 'Tamil Name')}</th>
                   <th className="px-4 py-2.5 text-left">English Name</th>
                   <th className="px-4 py-2.5 text-center">{pickText(language, 'விலை நிலை', 'Rate Status')}</th>
-                  <th className="px-4 py-2.5 text-right">{pickText(language, 'நிலை', 'Status')}</th>
+                  <th className="px-4 py-2.5 text-right">{STRINGS.actions[language]}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
@@ -229,13 +263,48 @@ export const MastersScreen: React.FC = () => {
                         </Badge>
                       </td>
                       <td className="px-4 py-2.5 text-right">
-                        <Button
-                          size="sm"
-                          variant={pub.active ? 'secondary' : 'ochre'}
-                          onClick={() => upsertPublication({ ...pub, active: !pub.active })}
-                        >
-                          {pub.active ? STRINGS.active[language] : STRINGS.disabled[language]}
-                        </Button>
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setEditingPubId(pub.id);
+                              setPubTa(pub.nameTa);
+                              setPubEn(pub.nameEn);
+                              setPubShort(pub.shortName);
+                            }}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            {STRINGS.edit[language]}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={pub.active ? 'ghost' : 'ochre'}
+                            onClick={() => upsertPublication({ ...pub, active: !pub.active })}
+                          >
+                            {pub.active ? STRINGS.active[language] : STRINGS.disabled[language]}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  pickText(
+                                    language,
+                                    `"${pub.nameTa}" நாளிதழை நீக்கவா?`,
+                                    `Delete "${pub.nameEn}" and its related records?`
+                                  )
+                                )
+                              ) {
+                                deletePublication(pub.id);
+                              }
+                            }}
+                            aria-label="Delete publication"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -345,8 +414,23 @@ export const MastersScreen: React.FC = () => {
                             {rule.isConfirmed ? STRINGS.verifiedBadge[language] : STRINGS.confirmBadge[language]}
                           </Badge>
                         </td>
-                        <td className="px-2 py-2 text-center">
-                          <Button size="sm" variant="ghost" onClick={() => deleteRateRule(rule.id)}>
+                        <td className="px-2 py-2 text-center whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingRateId(rule.id);
+                              setRatePubId(rule.publicationId);
+                              setRateEffective(rule.effectiveFrom);
+                              setRateWeekday(rule.weekday === null ? 'all' : String(rule.weekday));
+                              setRateRupees(paiseToRupeesInput(rule.ratePaise));
+                              setRateLabel(rule.label ?? '');
+                            }}
+                            aria-label="Edit rate"
+                          >
+                            <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => deleteRateRule(rule.id)} aria-label="Delete rate">
                             <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
                           </Button>
                         </td>
@@ -558,6 +642,26 @@ export const MastersScreen: React.FC = () => {
                               onClick={() => upsertParty({ ...party, active: !party.active })}
                             >
                               {party.active ? STRINGS.active[language] : STRINGS.disabled[language]}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    pickText(
+                                      language,
+                                      `"${party.nameTa}" முகவரை நீக்கவா?`,
+                                      `Delete "${party.nameEn}" and related records?`
+                                    )
+                                  )
+                                ) {
+                                  deleteParty(party.id);
+                                }
+                              }}
+                              aria-label="Delete party"
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
                             </Button>
                           </div>
                         </td>

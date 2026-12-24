@@ -1,14 +1,14 @@
 import React, { useMemo } from 'react';
 import { AlertTriangle, FileSpreadsheet, Printer } from 'lucide-react';
 import { computeStockSummary, formatDateIN } from '../domain/calculations';
-import { formatINR, formatQty } from '../domain/money';
+import { formatINR, formatQty, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import { STRINGS, pickText, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { exportToExcel, printWithMode } from '../utils/export';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
 
 export const StockScreen: React.FC = () => {
-  const { db, language, selectedDate } = useApp();
+  const { db, language, selectedDate, isDateLocked, setPurchaseQty, upsertRateRule } = useApp();
 
   const stock = useMemo(
     () =>
@@ -128,10 +128,53 @@ export const StockScreen: React.FC = () => {
                       )}
                     </div>
                   </td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">
-                    {r.isRateConfirmed ? formatINR(r.ratePaise) : '—'}
+                  <td className="tabular-nums px-3 py-2 text-right">
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      disabled={isDateLocked}
+                      value={r.ratePaise === 0 ? '' : paiseToRupeesInput(r.ratePaise)}
+                      placeholder="0"
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const paise = rupeesToPaise(e.target.value);
+                        upsertRateRule({
+                          id: r.rateRule?.id ?? `rate-${r.publication.id}-${selectedDate}`,
+                          publicationId: r.publication.id,
+                          effectiveFrom: r.rateRule?.effectiveFrom ?? selectedDate,
+                          weekday: r.rateRule?.weekday ?? null,
+                          ratePaise: paise,
+                          isConfirmed: paise > 0,
+                        });
+                      }}
+                      className="tabular-nums no-print w-20 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-[var(--bg-subtle)]"
+                    />
+                    <span className="print-only tabular-nums">
+                      {r.isRateConfirmed ? formatINR(r.ratePaise) : '—'}
+                    </span>
                   </td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(r.receivedQty)}</td>
+                  <td className="tabular-nums px-3 py-2 text-right">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      disabled={isDateLocked}
+                      value={r.receivedQty === 0 ? '' : r.receivedQty}
+                      placeholder="0"
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setPurchaseQty(
+                          selectedDate,
+                          r.publication.id,
+                          raw === '' ? 0 : parseInt(raw, 10) || 0
+                        );
+                      }}
+                      className="tabular-nums no-print w-20 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-[var(--bg-subtle)]"
+                    />
+                    <span className="print-only tabular-nums">{formatQty(r.receivedQty)}</span>
+                  </td>
                   <td className="tabular-nums px-3 py-2.5 text-right">
                     {formatQty(r.suppliedQty)}
                     {r.homeQty > 0 && (

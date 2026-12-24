@@ -5,7 +5,7 @@ import {
   findPreviousPurchaseDate,
   formatDateIN,
 } from '../domain/calculations';
-import { formatINR, formatQty, lineTotalPaise } from '../domain/money';
+import { formatINR, formatQty, lineTotalPaise, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import { STRINGS, pickText, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { printWithMode } from '../utils/export';
@@ -18,6 +18,7 @@ export const PurchaseScreen: React.FC = () => {
     selectedDate,
     isDateLocked,
     setPurchaseQty,
+    upsertRateRule,
     copyPurchasesFromDate,
     notify,
   } = useApp();
@@ -170,8 +171,31 @@ export const PurchaseScreen: React.FC = () => {
                         )}
                       </div>
                     </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-medium text-[var(--ink-secondary)]">
-                      {row.isRateConfirmed ? formatINR(row.ratePaise) : '—'}
+                    <td className="tabular-nums px-3 py-2 text-right font-medium text-[var(--ink-secondary)]">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        disabled={isDateLocked}
+                        value={row.ratePaise === 0 ? '' : paiseToRupeesInput(row.ratePaise)}
+                        placeholder="0"
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const paise = rupeesToPaise(e.target.value);
+                          upsertRateRule({
+                            id: row.rateRule?.id ?? `rate-${row.publication.id}-${selectedDate}`,
+                            publicationId: row.publication.id,
+                            effectiveFrom: row.rateRule?.effectiveFrom ?? selectedDate,
+                            weekday: row.rateRule?.weekday ?? null,
+                            ratePaise: paise,
+                            isConfirmed: paise > 0,
+                          });
+                        }}
+                        className="tabular-nums no-print w-20 rounded-md border border-[var(--border-ledger)] bg-white px-2 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-[var(--bg-subtle)]"
+                      />
+                      <span className="print-only tabular-nums">
+                        {row.isRateConfirmed ? formatINR(row.ratePaise) : '—'}
+                      </span>
                     </td>
                     <td className="tabular-nums px-3 py-2.5 text-right text-[var(--ink-muted)]">
                       {prevDate ? formatQty(prevQty) : '—'}

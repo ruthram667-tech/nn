@@ -65,15 +65,19 @@ interface AppContextValue {
   clearDaySupplies: (date: string) => boolean;
   setReturnQty: (date: string, partyId: string, publicationId: string, quantity: number) => boolean;
   addPayment: (payment: Omit<PaymentEntry, 'id' | 'createdAt'>) => boolean;
+  updatePayment: (payment: PaymentEntry) => boolean;
   deletePayment: (paymentId: string) => boolean;
   addCashEntry: (entry: Omit<CashBookEntry, 'id' | 'createdAt'>) => boolean;
   updateCashEntry: (entry: CashBookEntry) => boolean;
   deleteCashEntry: (entryId: string) => boolean;
   upsertCashHead: (head: CashBookHead) => void;
+  deleteCashHead: (headId: string) => void;
   upsertPublication: (pub: Publication) => void;
+  deletePublication: (pubId: string) => void;
   upsertRateRule: (rule: RateRule) => void;
   deleteRateRule: (ruleId: string) => void;
   upsertParty: (party: Party) => void;
+  deleteParty: (partyId: string) => void;
   updateSettings: (patch: Partial<AgencySettings>, summary?: string) => void;
   changePin: (currentPin: string, newPin: string) => { ok: boolean; error?: string };
   createManualBackup: (downloadFile?: boolean) => void;
@@ -562,6 +566,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [db.payments, ensureDateEditable, language, notify]
   );
 
+  const updatePayment = useCallback(
+    (payment: PaymentEntry): boolean => {
+      if (!ensureDateEditable(payment.date)) return false;
+      const safePaise: Paise = Math.max(0, Math.trunc(payment.amountPaise));
+      if (safePaise <= 0) return false;
+      const now = new Date().toISOString();
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: now,
+        payments: prev.payments.map((p) =>
+          p.id === payment.id ? { ...payment, amountPaise: safePaise } : p
+        ),
+        cashEntries: prev.cashEntries.map((c) =>
+          c.linkedPaymentId === payment.id
+            ? { ...c, date: payment.date, amountPaise: safePaise }
+            : c
+        ),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'bills',
+          action: 'update',
+          entityType: 'payment',
+          entityId: payment.id,
+          summary: `Updated payment ₹${(safePaise / 100).toFixed(2)} (${payment.mode}) on ${payment.date}.`,
+        }),
+      }));
+      return true;
+    },
+    [ensureDateEditable]
+  );
+
   const deletePayment = useCallback(
     (paymentId: string): boolean => {
       const target = db.payments.find((p) => p.id === paymentId);
@@ -765,6 +799,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           entityType: 'rate_rule',
           entityId: nextRule.id,
           summary: `Rate for ${pub?.nameEn ?? rule.publicationId} from ${rule.effectiveFrom}${rule.weekday !== null ? ` (weekday ${rule.weekday})` : ''}: ₹${(rule.ratePaise / 100).toFixed(2)}`,
+        }),
+      };
+    });
+  }, []);
+
+  const deleteCashHead = useCallback((headId: string) => {
+    const now = new Date().toISOString();
+    setDb((prev) => {
+      const target = prev.cashHeads.find((h) => h.id === headId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        updatedAt: now,
+        cashHeads: prev.cashHeads.filter((h) => h.id !== headId),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'cashbook',
+          action: 'delete',
+          entityType: 'cash_head',
+          entityId: headId,
+          summary: `Deleted cash book head: ${target.nameEn}`,
+        }),
+      };
+    });
+  }, []);
+
+  const deletePublication = useCallback((pubId: string) => {
+    const now = new Date().toISOString();
+    setDb((prev) => {
+      const target = prev.publications.find((p) => p.id === pubId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        updatedAt: now,
+        publications: prev.publications.filter((p) => p.id !== pubId),
+        rateRules: prev.rateRules.filter((r) => r.publicationId !== pubId),
+        purchases: prev.purchases.filter((x) => x.publicationId !== pubId),
+        supplies: prev.supplies.filter((x) => x.publicationId !== pubId),
+        returns: prev.returns.filter((x) => x.publicationId !== pubId),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'masters',
+          action: 'delete',
+          entityType: 'publication',
+          entityId: pubId,
+          summary: `Deleted publication and related records: ${target.nameEn}`,
+        }),
+      };
+    });
+  }, []);
+
+  const deleteParty = useCallback((partyId: string) => {
+    const now = new Date().toISOString();
+    setDb((prev) => {
+      const target = prev.parties.find((p) => p.id === partyId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        updatedAt: now,
+        parties: prev.parties.filter((p) => p.id !== partyId),
+        supplies: prev.supplies.filter((x) => x.partyId !== partyId),
+        returns: prev.returns.filter((x) => x.partyId !== partyId),
+        payments: prev.payments.filter((x) => x.partyId !== partyId),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'masters',
+          action: 'delete',
+          entityType: 'party',
+          entityId: partyId,
+          summary: `Deleted party and related records: ${target.nameEn}`,
         }),
       };
     });
@@ -1023,15 +1124,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearDaySupplies,
     setReturnQty,
     addPayment,
+    updatePayment,
     deletePayment,
     addCashEntry,
     updateCashEntry,
     deleteCashEntry,
     upsertCashHead,
+    deleteCashHead,
     upsertPublication,
+    deletePublication,
     upsertRateRule,
     deleteRateRule,
     upsertParty,
+    deleteParty,
     updateSettings,
     changePin,
     createManualBackup,

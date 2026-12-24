@@ -153,6 +153,26 @@ export const SettingsScreen: React.FC = () => {
                   className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-medium text-[var(--ink-primary)]"
                 />
               </label>
+              <label className="text-xs font-semibold text-[var(--ink-secondary)]">
+                {pickText(language, 'முகவரி', 'Address')}
+                <input
+                  type="text"
+                  value={db.settings.address}
+                  onChange={(e) => updateSettings({ address: e.target.value })}
+                  placeholder={pickText(language, 'கடை முகவரி...', 'Shop address...')}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-medium text-[var(--ink-primary)]"
+                />
+              </label>
+              <label className="text-xs font-semibold text-[var(--ink-secondary)]">
+                {pickText(language, 'தொலைபேசி எண்', 'Phone Number')}
+                <input
+                  type="text"
+                  value={db.settings.phone}
+                  onChange={(e) => updateSettings({ phone: e.target.value })}
+                  placeholder={pickText(language, 'கைபேசி எண்...', 'Phone number...')}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-medium text-[var(--ink-primary)]"
+                />
+              </label>
             </div>
           </Card>
 
