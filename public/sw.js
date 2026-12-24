@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-news-agency-v2';
+const CACHE_NAME = 'tn-news-agency-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -22,7 +22,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Always prefer network for HTML navigations & app shell so updates apply immediately
   const isNavigation =
     request.mode === 'navigate' ||
     url.pathname === '/' ||
@@ -44,7 +43,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with cache fallback for hashed assets so offline use still works smoothly
   event.respondWith(
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request)

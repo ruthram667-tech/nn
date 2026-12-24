@@ -4,6 +4,7 @@ import type {
   CashBookEntry,
   CashBookHead,
   CashBookSummary,
+  DashboardSummary,
   LedgerDatabase,
   Paise,
   Party,
@@ -11,6 +12,7 @@ import type {
   PartyBillLine,
   PaymentEntry,
   Publication,
+  PurchaseRow,
   RateRule,
   ReturnEntry,
   StockRow,
@@ -528,6 +530,89 @@ export function listKnownDates(db: LedgerDatabase, extraDate?: string): string[]
   for (const c of db.cashEntries) set.add(c.date);
   if (extraDate) set.add(extraDate);
   return [...set].sort();
+}
+
+/** Clamp return quantity so returns can never exceed supplied copies (and never go negative). */
+export function clampReturnQty(suppliedQty: number, returnQty: number): number {
+  const safeSupplied = Math.max(0, Math.trunc(Number.isFinite(suppliedQty) ? suppliedQty : 0));
+  const safeReturn = Math.max(0, Math.trunc(Number.isFinite(returnQty) ? returnQty : 0));
+  return Math.min(safeSupplied, safeReturn);
+}
+
+/**
+ * Compute Purchase screen rows for a date.
+ * Balance defaults to Received - Supplied; manual suppliedOverride/balanceOverride
+ * take precedence and are flagged as edited so they can be reset anytime.
+ */
+export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseRow[] {
+  const activePubs = [...db.publications]
+    .filter((p) => p.active)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  return activePubs.map((pub) => {
+    const entry = db.purchases.find((p) => p.date === date && p.publicationId === pub.id);
+    const { rule } = resolveRateRule(pub.id, date, db.rateRules);
+    const ratePaise = rule?.ratePaise ?? 0;
+    const receivedQty = entry?.quantity ?? 0;
+
+    const computedSuppliedQty = db.supplies
+      .filter((s) => s.date === date && s.publicationId === pub.id)
+      .reduce((sum, s) => sum + (s.quantity || 0), 0);
+
+    const isSuppliedEdited =
+      entry?.suppliedOverride !== null && entry?.suppliedOverride !== undefined;
+    const suppliedQty = isSuppliedEdited ? (entry!.suppliedOverride as number) : computedSuppliedQty;
+
+    const computedBalanceQty = receivedQty - suppliedQty;
+    const isBalanceEdited =
+      entry?.balanceOverride !== null && entry?.balanceOverride !== undefined;
+    const balanceQty = isBalanceEdited ? (entry!.balanceOverride as number) : computedBalanceQty;
+
+    return {
+      publication: pub,
+      ratePaise,
+      rateRule: rule,
+      receivedQty,
+      computedSuppliedQty,
+      suppliedQty,
+      isSuppliedEdited,
+      computedBalanceQty,
+      balanceQty,
+      isBalanceEdited,
+      purchaseValuePaise: lineTotalPaise(receivedQty, ratePaise),
+    };
+  });
+}
+
+/**
+ * Compute strictly the six Dashboard KPI values for the selected date:
+ * - Total Revenue: net copies supplied (supplied - returns) * rate, after commission
+ * - Total Resources: total copies received
+ * - Opening Balance: total party dues carried from previous dates
+ * - Current Collection: payments received on this date
+ * - Total: Opening + Revenue
+ * - Closing Balance: Opening + Revenue - Collection
+ */
+export function computeDashboardSummary(date: string, db: LedgerDatabase): DashboardSummary {
+  const bills = computeAllPartyBillsForDate(date, db);
+  const openingBalancePaise = bills.reduce((sum, b) => sum + b.previousBalancePaise, 0);
+  const totalRevenuePaise = bills.reduce((sum, b) => sum + b.netPaise, 0);
+  const currentCollectionPaise = bills.reduce((sum, b) => sum + b.paidPaise, 0);
+  const totalResourcesQty = db.purchases
+    .filter((p) => p.date === date)
+    .reduce((sum, p) => sum + (p.quantity || 0), 0);
+  const totalPaise = openingBalancePaise + totalRevenuePaise;
+  const closingBalancePaise = totalPaise - currentCollectionPaise;
+
+  return {
+    date,
+    totalRevenuePaise,
+    totalResourcesQty,
+    openingBalancePaise,
+    currentCollectionPaise,
+    totalPaise,
+    closingBalancePaise,
+  };
 }
 
 /** Find the most recent date before `date` that has supply entries. */

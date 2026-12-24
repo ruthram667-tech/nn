@@ -32,6 +32,61 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
       settings: { ...defaults, ...rawSettings },
     };
   },
+  2: (raw) => {
+    const defaults = createDefaultSettings();
+    const rawSettings = (raw.settings as Record<string, unknown> | undefined) ?? {};
+    // Strip obsolete PIN/lock/language settings cleanly while keeping every agency & billing setting
+    const cleanSettings: Record<string, unknown> = { ...defaults, ...rawSettings };
+    delete cleanSettings.pinEnabled;
+    delete cleanSettings.pinHash;
+    delete cleanSettings.lockPastDays;
+    delete cleanSettings.referenceDateMode;
+    delete cleanSettings.defaultLanguage;
+
+    // Preserve ALL existing parties (including old isHome entries), returns, supplies, payments, cash entries
+    const parties = Array.isArray(raw.parties) ? (raw.parties as Array<Record<string, unknown>>) : [];
+    const existingHistory = Array.isArray(raw.partyNameHistory)
+      ? (raw.partyNameHistory as string[])
+      : [];
+    const nameSet = new Set<string>();
+    const partyNameHistory: string[] = [];
+    for (const candidate of [
+      ...existingHistory,
+      ...parties.flatMap((p) => [String(p.nameEn ?? ''), String(p.nameTa ?? '')]),
+    ]) {
+      const trimmed = candidate.trim();
+      const key = trimmed.toLowerCase();
+      if (trimmed && !nameSet.has(key)) {
+        nameSet.add(key);
+        partyNameHistory.push(trimmed);
+      }
+    }
+
+    const purchases = Array.isArray(raw.purchases)
+      ? (raw.purchases as Array<Record<string, unknown>>).map((p) => ({
+          ...p,
+          suppliedOverride: p.suppliedOverride ?? null,
+          balanceOverride: p.balanceOverride ?? null,
+        }))
+      : [];
+
+    // Remap legacy audit log screen tags cleanly
+    const auditLogs = Array.isArray(raw.auditLogs)
+      ? (raw.auditLogs as Array<Record<string, unknown>>).map((a) => ({
+          ...a,
+          screen: a.screen === 'settings' ? 'backup' : a.screen === 'returns' ? 'supply' : a.screen,
+        }))
+      : [];
+
+    return {
+      ...raw,
+      schemaVersion: 2,
+      partyNameHistory,
+      purchases,
+      auditLogs,
+      settings: cleanSettings,
+    };
+  },
 };
 
 export function runMigrations(raw: unknown): LedgerDatabase {
@@ -52,10 +107,17 @@ export function runMigrations(raw: unknown): LedgerDatabase {
   }
 
   // Ensure new optional settings fields get defaults even on matching schemaVersion
-  current.settings = {
+  const mergedSettings: Record<string, unknown> = {
     ...createDefaultSettings(),
     ...((current.settings as Record<string, unknown> | undefined) ?? {}),
   };
+  delete mergedSettings.pinEnabled;
+  delete mergedSettings.pinHash;
+  delete mergedSettings.lockPastDays;
+  delete mergedSettings.referenceDateMode;
+  delete mergedSettings.defaultLanguage;
+  current.settings = mergedSettings;
+  if (!Array.isArray(current.partyNameHistory)) current.partyNameHistory = [];
 
   // Automatically strip any duplicate rows across all tables and remap references
   return deduplicateDatabase(current as unknown as LedgerDatabase).db;

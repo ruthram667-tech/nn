@@ -1,4 +1,3 @@
-export type Language = 'ta' | 'en';
 export type TextScale = 'normal' | 'large' | 'xlarge';
 
 export type ReturnMode = 'credit_and_restock' | 'credit_only' | 'restock_only';
@@ -13,13 +12,12 @@ export type ScreenId =
   | 'dashboard'
   | 'purchase'
   | 'supply'
-  | 'returns'
   | 'stock'
   | 'bills'
   | 'cashbook'
   | 'reports'
   | 'masters'
-  | 'settings';
+  | 'backup';
 
 export type ReportId =
   | 'daily_supply'
@@ -64,7 +62,7 @@ export interface Party {
   nameEn: string;
   phone: string;
   area: string;
-  /** True for internal home/own distribution rows (e.g. வீட்டில்). */
+  /** True for legacy home/own distribution rows preserved in storage. */
   isHome: boolean;
   /** True for individual house customer (vs agent/shop/line). */
   isIndividualHouse: boolean;
@@ -83,12 +81,16 @@ export interface Party {
   isDemoSample?: boolean;
 }
 
-/** Purchase / Paper received (வரவு) entry keyed by date + publicationId. */
+/** Purchase / Paper received entry keyed by date + publicationId. */
 export interface PurchaseEntry {
   id: string;
   date: string; // YYYY-MM-DD
   publicationId: string;
   quantity: number;
+  /** Optional manual override for Supplied copies on the Purchase screen. */
+  suppliedOverride?: number | null;
+  /** Optional manual override for Balance copies on the Purchase screen. */
+  balanceOverride?: number | null;
   note?: string;
   updatedAt: string;
 }
@@ -113,7 +115,7 @@ export interface ReturnEntry {
   updatedAt: string;
 }
 
-/** Payment received (வசூல்) from a party. */
+/** Payment received from a party. */
 export interface PaymentEntry {
   id: string;
   date: string;
@@ -163,13 +165,6 @@ export interface AgencySettings {
   agencyNameEn: string;
   address: string;
   phone: string;
-  /** Default PIN hash (SHA-256 hex or local digest). */
-  pinEnabled: boolean;
-  pinHash: string;
-  lockPastDays: boolean;
-  /** Dates on or before this reference count as past days; defaults to 'today' dynamically. */
-  referenceDateMode: 'system' | 'ledger';
-  /** Configurable [CONFIRM] business rules */
   platformTarget: PlatformTarget;
   billingCycle: BillingCycle;
   returnMode: ReturnMode;
@@ -183,7 +178,6 @@ export interface AgencySettings {
   sundayRateConfirmed: boolean;
   usersCount: number;
   pcsCount: number;
-  defaultLanguage: Language;
   textScale: TextScale;
   autoBackupEnabled: boolean;
   lastAutoBackupDate: string | null;
@@ -196,6 +190,8 @@ export interface LedgerDatabase {
   publications: Publication[];
   rateRules: RateRule[];
   parties: Party[];
+  /** Previously used party/customer names for autocomplete across Supply Sheet & Supply Bill. */
+  partyNameHistory: string[];
   purchases: PurchaseEntry[];
   supplies: SupplyEntry[];
   returns: ReturnEntry[];
@@ -204,6 +200,30 @@ export interface LedgerDatabase {
   cashEntries: CashBookEntry[];
   auditLogs: AuditLogEntry[];
   settings: AgencySettings;
+}
+
+export interface DashboardSummary {
+  date: string;
+  totalRevenuePaise: Paise;
+  totalResourcesQty: number;
+  openingBalancePaise: Paise;
+  currentCollectionPaise: Paise;
+  totalPaise: Paise;
+  closingBalancePaise: Paise;
+}
+
+export interface PurchaseRow {
+  publication: Publication;
+  ratePaise: Paise;
+  rateRule: RateRule | null;
+  receivedQty: number;
+  computedSuppliedQty: number;
+  suppliedQty: number;
+  isSuppliedEdited: boolean;
+  computedBalanceQty: number;
+  balanceQty: number;
+  isBalanceEdited: boolean;
+  purchaseValuePaise: Paise;
 }
 
 export interface StockRow {

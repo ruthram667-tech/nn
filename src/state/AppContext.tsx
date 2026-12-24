@@ -1,11 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   AgencySettings,
   AuditLogEntry,
   BackupSnapshot,
   CashBookEntry,
   CashBookHead,
-  Language,
   LedgerDatabase,
   Paise,
   Party,
@@ -13,73 +12,74 @@ import type {
   Publication,
   RateRule,
   ScreenId,
-  TextScale,
 } from '../domain/types';
-import { createEmptyDatabase, hashPinSync } from '../domain/seed';
+import { createEmptyDatabase } from '../domain/seed';
+import { clampReturnQty } from '../domain/calculations';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
 import { clearAllStorage, getTodayISO, saveBackupsToStorage } from '../db/storage';
 import { downloadJsonBackup } from '../utils/export';
-import { pickText } from '../i18n/strings';
 
 export interface ToastItem {
   id: string;
   tone: 'success' | 'warning' | 'danger' | 'info';
   text: string;
+  onUndo?: () => void;
 }
 
 interface AppContextValue {
   db: LedgerDatabase;
   backups: BackupSnapshot[];
-  language: Language;
-  textScale: TextScale;
   activeScreen: ScreenId;
   selectedDate: string;
-  isAppLocked: boolean;
-  isDateLocked: boolean;
-  unlockedDates: string[];
+  saveStatus: 'saved' | 'saving';
   toasts: ToastItem[];
-  setLanguage: (lang: Language) => void;
-  setTextScale: (scale: TextScale) => void;
   setActiveScreen: (screen: ScreenId) => void;
   setSelectedDate: (date: string) => void;
-  unlockAppWithPin: (pin: string) => boolean;
-  lockApp: () => void;
-  unlockDateWithPin: (date: string, pin: string) => boolean;
-  relockDate: (date: string) => void;
-  verifyPin: (pin: string) => boolean;
-  requestUnlockModal: (mode: 'date' | 'app') => void;
-  pinModalMode: 'date' | 'app' | null;
-  closePinModal: () => void;
-  notify: (text: string, tone?: ToastItem['tone']) => void;
+  notify: (text: string, tone?: ToastItem['tone'], onUndo?: () => void) => void;
   dismissToast: (id: string) => void;
-  // Data mutations (all audit-logged!)
-  setPurchaseQty: (date: string, publicationId: string, quantity: number, note?: string) => boolean;
-  copyPurchasesFromDate: (fromDate: string, toDate: string) => boolean;
-  setSupplyQty: (date: string, partyId: string, publicationId: string, quantity: number) => boolean;
+  // Purchase mutations
+  setPurchaseQty: (date: string, publicationId: string, quantity: number, note?: string) => void;
+  setPurchaseSuppliedOverride: (date: string, publicationId: string, value: number | null) => void;
+  setPurchaseBalanceOverride: (date: string, publicationId: string, value: number | null) => void;
+  resetPurchaseOverrides: (date: string, publicationId: string) => void;
+  copyPurchasesFromDate: (fromDate: string, toDate: string) => void;
+  // Supply & Return mutations (returns strictly <= supplied)
+  setSupplyQty: (date: string, partyId: string, publicationId: string, quantity: number) => void;
   batchSetSupplies: (
     date: string,
     items: Array<{ partyId: string; publicationId: string; quantity: number }>,
     summary: string
-  ) => boolean;
-  clearDaySupplies: (date: string) => boolean;
+  ) => void;
+  clearDaySupplies: (date: string) => void;
   setReturnQty: (date: string, partyId: string, publicationId: string, quantity: number) => boolean;
+  // Party helpers (autocomplete + rename + quick bill)
+  addPartyByName: (name: string) => Party | null;
+  renameParty: (partyId: string, newName: string) => void;
+  createQuickSupplyBill: (
+    date: string,
+    customerName: string,
+    items: Array<{ publicationId: string; quantity: number }>
+  ) => string | null;
+  // Payment mutations
   addPayment: (payment: Omit<PaymentEntry, 'id' | 'createdAt'>) => boolean;
   updatePayment: (payment: PaymentEntry) => boolean;
-  deletePayment: (paymentId: string) => boolean;
+  deletePayment: (paymentId: string) => void;
+  // Cash Book mutations
   addCashEntry: (entry: Omit<CashBookEntry, 'id' | 'createdAt'>) => boolean;
   updateCashEntry: (entry: CashBookEntry) => boolean;
-  deleteCashEntry: (entryId: string) => boolean;
+  deleteCashEntry: (entryId: string) => void;
   upsertCashHead: (head: CashBookHead) => void;
   deleteCashHead: (headId: string) => void;
+  // Master mutations
   upsertPublication: (pub: Publication) => void;
   deletePublication: (pubId: string) => void;
   upsertRateRule: (rule: RateRule) => void;
   deleteRateRule: (ruleId: string) => void;
   upsertParty: (party: Party) => void;
   deleteParty: (partyId: string) => void;
+  // Settings & Backup
   updateSettings: (patch: Partial<AgencySettings>, summary?: string) => void;
-  changePin: (currentPin: string, newPin: string) => { ok: boolean; error?: string };
   createManualBackup: (downloadFile?: boolean) => void;
   restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => void;
   removeDuplicateData: () => number;
@@ -104,44 +104,53 @@ function appendAudit(
   return [next, ...logs].slice(0, 500);
 }
 
+function addNameToHistory(history: string[], name: string): string[] {
+  const cleaned = name.trim();
+  if (!cleaned) return history;
+  const lower = cleaned.toLowerCase();
+  if (history.some((n) => n.trim().toLowerCase() === lower)) return history;
+  return [...history, cleaned];
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [db, setDb] = useState<LedgerDatabase>(() => localLedgerRepository.loadDatabase());
   const [backups, setBackups] = useState<BackupSnapshot[]>(() => localLedgerRepository.listBackups());
-  const [language, setLanguageState] = useState<Language>(db.settings.defaultLanguage);
-  const [textScale, setTextScaleState] = useState<TextScale>(db.settings.textScale);
   const [activeScreen, setActiveScreen] = useState<ScreenId>('dashboard');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
-  // Start unlocked on first visit so the website is immediately inspectable; Lock button locks anytime.
-  const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
-  const [unlockedDates, setUnlockedDates] = useState<string[]>([]);
-  const [pinModalMode, setPinModalMode] = useState<'date' | 'app' | null>(null);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const autoBackupDoneRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
 
-  const notify = useCallback((text: string, tone: ToastItem['tone'] = 'success') => {
-    const id = makeId('tst');
-    setToasts((prev) => [...prev.slice(-3), { id, tone, text }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
-  }, []);
+  const notify = useCallback(
+    (text: string, tone: ToastItem['tone'] = 'success', onUndo?: () => void) => {
+      const id = makeId('tst');
+      setToasts((prev) => [...prev.slice(-3), { id, tone, text, onUndo }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, onUndo ? 6500 : 3200);
+    },
+    []
+  );
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Apply text scale & language to <html>
+  // Persist DB on every change with crisp Saving -> Saved indicator
   useEffect(() => {
-    document.documentElement.dataset.scale = textScale;
-    document.documentElement.lang = language;
-  }, [textScale, language]);
-
-  // Persist DB whenever it changes
-  useEffect(() => {
+    setSaveStatus('saving');
     localLedgerRepository.saveDatabase(db);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      setSaveStatus('saved');
+    }, 220);
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
   }, [db]);
 
-  // Automatic daily backup on launch + before unload
+  // Automatic daily backup on launch
   useEffect(() => {
     if (autoBackupDoneRef.current) return;
     autoBackupDoneRef.current = true;
@@ -161,217 +170,222 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [db]);
 
-  const referenceCutoffDate = getTodayISO();
-
-  const isDateLocked = useMemo(() => {
-    if (!db.settings.lockPastDays) return false;
-    if (selectedDate >= referenceCutoffDate) return false;
-    return !unlockedDates.includes(selectedDate);
-  }, [db.settings.lockPastDays, selectedDate, referenceCutoffDate, unlockedDates]);
-
-  const isSpecificDateLocked = useCallback(
-    (date: string) => {
-      if (!db.settings.lockPastDays) return false;
-      if (date >= referenceCutoffDate) return false;
-      return !unlockedDates.includes(date);
+  const mutateWithUndo = useCallback(
+    (
+      message: string,
+      updater: (prev: LedgerDatabase) => LedgerDatabase,
+      tone: ToastItem['tone'] = 'info'
+    ) => {
+      const snapshot = db;
+      setDb((prev) => updater(prev));
+      notify(message, tone, () => {
+        setDb({
+          ...snapshot,
+          updatedAt: new Date().toISOString(),
+          auditLogs: appendAudit(snapshot.auditLogs, {
+            screen: activeScreen,
+            action: 'restore',
+            entityType: 'undo',
+            entityId: 'action',
+            summary: `Undid: ${message}`,
+          }),
+        });
+      });
     },
-    [db.settings.lockPastDays, referenceCutoffDate, unlockedDates]
+    [activeScreen, db, notify]
   );
 
-  const ensureDateEditable = useCallback(
-    (date: string): boolean => {
-      if (!isSpecificDateLocked(date)) return true;
-      setPinModalMode('date');
-      notify(
-        language === 'ta'
-          ? 'பழைய நாள் பூட்டப்பட்டுள்ளது. திருத்த PIN உள்ளிடவும்.'
-          : 'Past day is locked. Enter PIN to edit.',
-        'warning'
-      );
-      return false;
-    },
-    [isSpecificDateLocked, language, notify]
-  );
-
-  const verifyPin = useCallback(
-    (pin: string) => {
-      if (!db.settings.pinEnabled) return true;
-      return hashPinSync(pin) === db.settings.pinHash;
-    },
-    [db.settings.pinEnabled, db.settings.pinHash]
-  );
-
-  const unlockAppWithPin = useCallback(
-    (pin: string) => {
-      if (!verifyPin(pin)) return false;
-      setIsAppLocked(false);
-      setPinModalMode(null);
-      return true;
-    },
-    [verifyPin]
-  );
-
-  const lockApp = useCallback(() => {
-    if (!db.settings.pinEnabled) {
-      notify(
-        language === 'ta'
-          ? 'PIN பாதுகாப்பு அமைப்புகளில் நிறுத்தப்பட்டுள்ளது.'
-          : 'PIN lock is disabled in Settings.',
-        'info'
-      );
-      return;
-    }
-    setIsAppLocked(true);
-  }, [db.settings.pinEnabled, language, notify]);
-
-  const unlockDateWithPin = useCallback(
-    (date: string, pin: string) => {
-      if (!verifyPin(pin)) return false;
-      setUnlockedDates((prev) => (prev.includes(date) ? prev : [...prev, date]));
-      setDb((prev) => ({
-        ...prev,
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: activeScreen,
-          action: 'unlock',
-          entityType: 'day_lock',
-          entityId: date,
-          summary: `Unlocked past day ${date} using PIN.`,
-        }),
-      }));
-      setPinModalMode(null);
-      notify(
-        language === 'ta' ? `${date} திருத்தத்திற்கு திறக்கப்பட்டது` : `Unlocked ${date} for editing`,
-        'success'
-      );
-      return true;
-    },
-    [activeScreen, language, notify, verifyPin]
-  );
-
-  const relockDate = useCallback((date: string) => {
-    setUnlockedDates((prev) => prev.filter((d) => d !== date));
-  }, []);
-
-  const setLanguage = useCallback((lang: Language) => {
-    setLanguageState(lang);
-    setDb((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, defaultLanguage: lang },
-    }));
-  }, []);
-
-  const setTextScale = useCallback((scale: TextScale) => {
-    setTextScaleState(scale);
-    setDb((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, textScale: scale },
-    }));
-  }, []);
-
-  const setPurchaseQty = useCallback(
-    (date: string, publicationId: string, quantity: number, note?: string): boolean => {
-      if (!ensureDateEditable(date)) return false;
-      const safeQty = Math.max(0, Math.trunc(Number.isFinite(quantity) ? quantity : 0));
+  const upsertPurchaseRow = useCallback(
+    (
+      date: string,
+      publicationId: string,
+      patch: {
+        quantity?: number;
+        suppliedOverride?: number | null;
+        balanceOverride?: number | null;
+        note?: string;
+      },
+      summaryBuilder: (prevQty: number) => string
+    ) => {
       const now = new Date().toISOString();
       setDb((prev) => {
         const existing = prev.purchases.find(
           (p) => p.date === date && p.publicationId === publicationId
         );
-        const pub = prev.publications.find((p) => p.id === publicationId);
+        const nextQty =
+          patch.quantity !== undefined
+            ? Math.max(0, Math.trunc(Number.isFinite(patch.quantity) ? patch.quantity : 0))
+            : (existing?.quantity ?? 0);
+        const nextSuppliedOverride =
+          'suppliedOverride' in patch
+            ? patch.suppliedOverride === null || patch.suppliedOverride === undefined
+              ? null
+              : Math.max(0, Math.trunc(patch.suppliedOverride))
+            : (existing?.suppliedOverride ?? null);
+        const nextBalanceOverride =
+          'balanceOverride' in patch
+            ? patch.balanceOverride === null || patch.balanceOverride === undefined
+              ? null
+              : Math.trunc(patch.balanceOverride)
+            : (existing?.balanceOverride ?? null);
+        const nextNote = patch.note !== undefined ? patch.note : existing?.note;
+
         const retained = prev.purchases.filter(
           (p) => !(p.date === date && p.publicationId === publicationId)
         );
-        const purchases =
-          safeQty === 0
-            ? retained
-            : [
-                ...retained,
-                {
-                  id: existing?.id ?? makeId('pur'),
-                  date,
-                  publicationId,
-                  quantity: safeQty,
-                  note: note ?? existing?.note,
-                  updatedAt: now,
-                },
-              ];
+        const keepRow =
+          nextQty > 0 || nextSuppliedOverride !== null || nextBalanceOverride !== null || Boolean(nextNote);
+
+        const purchases = keepRow
+          ? [
+              ...retained,
+              {
+                id: existing?.id ?? makeId('pur'),
+                date,
+                publicationId,
+                quantity: nextQty,
+                suppliedOverride: nextSuppliedOverride,
+                balanceOverride: nextBalanceOverride,
+                note: nextNote,
+                updatedAt: now,
+              },
+            ]
+          : retained;
+
         return {
           ...prev,
           updatedAt: now,
           purchases,
           auditLogs: appendAudit(prev.auditLogs, {
             screen: 'purchase',
-            action: existing ? (safeQty === 0 ? 'delete' : 'update') : 'create',
+            action: existing ? (keepRow ? 'update' : 'delete') : 'create',
             entityType: 'purchase',
             entityId: `${date}:${publicationId}`,
-            summary: `Purchase ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} → ${safeQty}`,
-            before: String(existing?.quantity ?? 0),
-            after: String(safeQty),
+            summary: summaryBuilder(existing?.quantity ?? 0),
           }),
         };
       });
-      return true;
     },
-    [ensureDateEditable]
+    []
   );
 
-  const copyPurchasesFromDate = useCallback(
-    (fromDate: string, toDate: string): boolean => {
-      if (!ensureDateEditable(toDate)) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => {
-        const uniqueByPub = new Map<string, typeof prev.purchases[number]>();
-        for (const s of prev.purchases) {
-          if (s.date === fromDate && s.quantity > 0) uniqueByPub.set(s.publicationId, s);
-        }
-        if (uniqueByPub.size === 0) return prev;
-        const retained = prev.purchases.filter((p) => p.date !== toDate);
-        const copied = [...uniqueByPub.values()].map((s) => ({
-          id: makeId('pur'),
-          date: toDate,
-          publicationId: s.publicationId,
-          quantity: s.quantity,
-          note: s.note,
-          updatedAt: now,
-        }));
-        return {
-          ...prev,
-          updatedAt: now,
-          purchases: [...retained, ...copied],
-          auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'purchase',
-            action: 'create',
-            entityType: 'purchase_batch',
-            entityId: toDate,
-            summary: `Copied ${copied.length} purchase entries from ${fromDate} to ${toDate}.`,
-          }),
-        };
-      });
-      return true;
+  const setPurchaseQty = useCallback(
+    (date: string, publicationId: string, quantity: number, note?: string) => {
+      const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
+      upsertPurchaseRow(
+        date,
+        publicationId,
+        { quantity, note },
+        (prevQty) => `Purchase received ${pubName} on ${date}: ${prevQty} -> ${Math.max(0, Math.trunc(quantity || 0))}`
+      );
     },
-    [ensureDateEditable]
+    [db.publications, upsertPurchaseRow]
   );
+
+  const setPurchaseSuppliedOverride = useCallback(
+    (date: string, publicationId: string, value: number | null) => {
+      const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
+      upsertPurchaseRow(
+        date,
+        publicationId,
+        { suppliedOverride: value },
+        () =>
+          value === null
+            ? `Reset supplied override for ${pubName} on ${date}`
+            : `Overrode supplied for ${pubName} on ${date}: ${value}`
+      );
+    },
+    [db.publications, upsertPurchaseRow]
+  );
+
+  const setPurchaseBalanceOverride = useCallback(
+    (date: string, publicationId: string, value: number | null) => {
+      const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
+      upsertPurchaseRow(
+        date,
+        publicationId,
+        { balanceOverride: value },
+        () =>
+          value === null
+            ? `Reset balance override for ${pubName} on ${date}`
+            : `Overrode balance for ${pubName} on ${date}: ${value}`
+      );
+    },
+    [db.publications, upsertPurchaseRow]
+  );
+
+  const resetPurchaseOverrides = useCallback(
+    (date: string, publicationId: string) => {
+      const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
+      upsertPurchaseRow(
+        date,
+        publicationId,
+        { suppliedOverride: null, balanceOverride: null },
+        () => `Reset overrides for ${pubName} on ${date}`
+      );
+    },
+    [db.publications, upsertPurchaseRow]
+  );
+
+  const copyPurchasesFromDate = useCallback((fromDate: string, toDate: string) => {
+    const now = new Date().toISOString();
+    setDb((prev) => {
+      const uniqueByPub = new Map<string, typeof prev.purchases[number]>();
+      for (const s of prev.purchases) {
+        if (s.date === fromDate && s.quantity > 0) uniqueByPub.set(s.publicationId, s);
+      }
+      if (uniqueByPub.size === 0) return prev;
+      const retained = prev.purchases.filter((p) => p.date !== toDate);
+      const copied = [...uniqueByPub.values()].map((s) => ({
+        id: makeId('pur'),
+        date: toDate,
+        publicationId: s.publicationId,
+        quantity: s.quantity,
+        suppliedOverride: null,
+        balanceOverride: null,
+        note: s.note,
+        updatedAt: now,
+      }));
+      return {
+        ...prev,
+        updatedAt: now,
+        purchases: [...retained, ...copied],
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'purchase',
+          action: 'create',
+          entityType: 'purchase_batch',
+          entityId: toDate,
+          summary: `Copied ${copied.length} purchase entries from ${fromDate} to ${toDate}.`,
+        }),
+      };
+    });
+  }, []);
 
   const setSupplyQty = useCallback(
-    (date: string, partyId: string, publicationId: string, quantity: number): boolean => {
-      if (!ensureDateEditable(date)) return false;
+    (date: string, partyId: string, publicationId: string, quantity: number) => {
       const safeQty = Math.max(0, Math.trunc(Number.isFinite(quantity) ? quantity : 0));
       const now = new Date().toISOString();
       setDb((prev) => {
         const existing = prev.supplies.find(
           (s) => s.date === date && s.partyId === partyId && s.publicationId === publicationId
         );
-        if ((existing?.quantity ?? 0) === safeQty) return prev;
+        const existingRet = prev.returns.find(
+          (r) => r.date === date && r.partyId === partyId && r.publicationId === publicationId
+        );
+        if ((existing?.quantity ?? 0) === safeQty && (!existingRet || existingRet.quantity <= safeQty)) {
+          return prev;
+        }
         const party = prev.parties.find((p) => p.id === partyId);
         const pub = prev.publications.find((p) => p.id === publicationId);
-        const retained = prev.supplies.filter(
+
+        const retainedSupplies = prev.supplies.filter(
           (s) => !(s.date === date && s.partyId === partyId && s.publicationId === publicationId)
         );
         const supplies =
           safeQty === 0
-            ? retained
+            ? retainedSupplies
             : [
-                ...retained,
+                ...retainedSupplies,
                 {
                   id: existing?.id ?? makeId('sup'),
                   date,
@@ -381,24 +395,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   updatedAt: now,
                 },
               ];
+
+        // Keep returns <= supplied automatically when supplied is reduced
+        let returns = prev.returns;
+        if (existingRet && existingRet.quantity > safeQty) {
+          const retainedReturns = prev.returns.filter(
+            (r) => !(r.date === date && r.partyId === partyId && r.publicationId === publicationId)
+          );
+          returns =
+            safeQty === 0
+              ? retainedReturns
+              : [...retainedReturns, { ...existingRet, quantity: safeQty, updatedAt: now }];
+        }
+
         return {
           ...prev,
           updatedAt: now,
           supplies,
+          returns,
           auditLogs: appendAudit(prev.auditLogs, {
             screen: 'supply',
             action: existing ? (safeQty === 0 ? 'delete' : 'update') : 'create',
             entityType: 'supply',
             entityId: `${date}:${partyId}:${publicationId}`,
-            summary: `Supply ${party?.nameEn ?? partyId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} → ${safeQty}`,
+            summary: `Supply ${party?.nameEn ?? partyId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${safeQty}`,
             before: String(existing?.quantity ?? 0),
             after: String(safeQty),
           }),
         };
       });
-      return true;
     },
-    [ensureDateEditable]
+    []
   );
 
   const batchSetSupplies = useCallback(
@@ -406,8 +433,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: string,
       items: Array<{ partyId: string; publicationId: string; quantity: number }>,
       summary: string
-    ): boolean => {
-      if (!ensureDateEditable(date)) return false;
+    ) => {
       const now = new Date().toISOString();
       setDb((prev) => {
         const retained = prev.supplies.filter((s) => s.date !== date);
@@ -438,52 +464,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }),
         };
       });
-      return true;
     },
-    [ensureDateEditable]
+    []
   );
 
   const clearDaySupplies = useCallback(
-    (date: string): boolean => {
-      if (!ensureDateEditable(date)) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => {
-        const removed = prev.supplies.filter((s) => s.date === date).length;
-        return {
+    (date: string) => {
+      const removedCount = db.supplies.filter((s) => s.date === date).length;
+      mutateWithUndo(
+        `Cleared ${removedCount} supply entries for ${date}`,
+        (prev) => ({
           ...prev,
-          updatedAt: now,
+          updatedAt: new Date().toISOString(),
           supplies: prev.supplies.filter((s) => s.date !== date),
+          returns: prev.returns.filter((r) => r.date !== date),
           auditLogs: appendAudit(prev.auditLogs, {
             screen: 'supply',
             action: 'delete',
             entityType: 'supply_batch',
             entityId: date,
-            summary: `Cleared ${removed} supply cells on ${date}.`,
+            summary: `Cleared ${removedCount} supply entries (and returns) on ${date}.`,
           }),
-        };
-      });
-      return true;
+        }),
+        'warning'
+      );
     },
-    [ensureDateEditable]
+    [db.supplies, mutateWithUndo]
   );
 
   const setReturnQty = useCallback(
     (date: string, partyId: string, publicationId: string, quantity: number): boolean => {
-      if (!ensureDateEditable(date)) return false;
-      const safeQty = Math.max(0, Math.trunc(Number.isFinite(quantity) ? quantity : 0));
+      const suppliedQty =
+        db.supplies.find(
+          (s) => s.date === date && s.partyId === partyId && s.publicationId === publicationId
+        )?.quantity ?? 0;
+      const clampedQty = clampReturnQty(suppliedQty, quantity);
+      const wasClamped = Math.max(0, Math.trunc(quantity || 0)) > suppliedQty;
+
+      if (wasClamped) {
+        notify(`Returns cannot exceed supplied copies (max ${suppliedQty}).`, 'warning');
+      }
+
       const now = new Date().toISOString();
       setDb((prev) => {
         const existing = prev.returns.find(
           (r) => r.date === date && r.partyId === partyId && r.publicationId === publicationId
         );
-        if ((existing?.quantity ?? 0) === safeQty) return prev;
+        if ((existing?.quantity ?? 0) === clampedQty) return prev;
         const party = prev.parties.find((p) => p.id === partyId);
         const pub = prev.publications.find((p) => p.id === publicationId);
+
         const retained = prev.returns.filter(
           (r) => !(r.date === date && r.partyId === partyId && r.publicationId === publicationId)
         );
         const returns =
-          safeQty === 0
+          clampedQty === 0
             ? retained
             : [
                 ...retained,
@@ -492,33 +527,211 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   date,
                   partyId,
                   publicationId,
-                  quantity: safeQty,
+                  quantity: clampedQty,
                   updatedAt: now,
                 },
               ];
+
         return {
           ...prev,
           updatedAt: now,
           returns,
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'returns',
-            action: existing ? (safeQty === 0 ? 'delete' : 'update') : 'create',
+            screen: 'supply',
+            action: existing ? (clampedQty === 0 ? 'delete' : 'update') : 'create',
             entityType: 'return',
             entityId: `${date}:${partyId}:${publicationId}`,
-            summary: `Return ${party?.nameEn ?? partyId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} → ${safeQty}`,
+            summary: `Return ${party?.nameEn ?? partyId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${clampedQty}`,
             before: String(existing?.quantity ?? 0),
-            after: String(safeQty),
+            after: String(clampedQty),
           }),
         };
       });
-      return true;
+      return !wasClamped;
     },
-    [ensureDateEditable]
+    [db.supplies, notify]
+  );
+
+  const addPartyByName = useCallback(
+    (rawName: string): Party | null => {
+      const name = rawName.trim();
+      if (!name) return null;
+      const lower = name.toLowerCase();
+      const existing = db.parties.find(
+        (p) => p.nameEn.trim().toLowerCase() === lower || p.nameTa.trim().toLowerCase() === lower
+      );
+      if (existing) {
+        if (!existing.active) {
+          setDb((prev) => ({
+            ...prev,
+            updatedAt: new Date().toISOString(),
+            parties: prev.parties.map((p) =>
+              p.id === existing.id ? { ...p, active: true } : p
+            ),
+            partyNameHistory: addNameToHistory(prev.partyNameHistory, name),
+          }));
+        }
+        return { ...existing, active: true };
+      }
+
+      const now = new Date().toISOString();
+      const created: Party = {
+        id: makeId('party'),
+        nameTa: name,
+        nameEn: name,
+        phone: '',
+        area: '',
+        isHome: false,
+        isIndividualHouse: false,
+        commissionBps: 0,
+        publicationCommissionBps: {},
+        openingBalancePaise: 0,
+        openingBalanceDate: selectedDate,
+        defaultQty: {},
+        sortOrder: db.parties.length + 1,
+        active: true,
+      };
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: now,
+        parties: [...prev.parties, created],
+        partyNameHistory: addNameToHistory(prev.partyNameHistory, name),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'supply',
+          action: 'create',
+          entityType: 'party',
+          entityId: created.id,
+          summary: `Added party: ${name}`,
+        }),
+      }));
+      return created;
+    },
+    [db.parties, selectedDate]
+  );
+
+  const renameParty = useCallback((partyId: string, rawName: string) => {
+    const newName = rawName.trim();
+    if (!newName) return;
+    const now = new Date().toISOString();
+    setDb((prev) => {
+      const target = prev.parties.find((p) => p.id === partyId);
+      if (!target) return prev;
+      return {
+        ...prev,
+        updatedAt: now,
+        parties: prev.parties.map((p) =>
+          p.id === partyId ? { ...p, nameEn: newName, nameTa: newName } : p
+        ),
+        partyNameHistory: addNameToHistory(prev.partyNameHistory, newName),
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'supply',
+          action: 'update',
+          entityType: 'party',
+          entityId: partyId,
+          summary: `Renamed party: ${target.nameEn} -> ${newName}`,
+          before: target.nameEn,
+          after: newName,
+        }),
+      };
+    });
+  }, []);
+
+  const createQuickSupplyBill = useCallback(
+    (
+      date: string,
+      customerName: string,
+      items: Array<{ publicationId: string; quantity: number }>
+    ): string | null => {
+      const name = customerName.trim();
+      if (!name) return null;
+      const validItems = items.filter((i) => i.quantity > 0);
+      if (validItems.length === 0) return null;
+
+      const now = new Date().toISOString();
+      const lower = name.toLowerCase();
+      let partyId = '';
+
+      setDb((prev) => {
+        const existing = prev.parties.find(
+          (p) => p.nameEn.trim().toLowerCase() === lower || p.nameTa.trim().toLowerCase() === lower
+        );
+        let parties = prev.parties;
+        if (existing) {
+          partyId = existing.id;
+          if (!existing.active) {
+            parties = prev.parties.map((p) =>
+              p.id === existing.id ? { ...p, active: true } : p
+            );
+          }
+        } else {
+          partyId = makeId('party');
+          const created: Party = {
+            id: partyId,
+            nameTa: name,
+            nameEn: name,
+            phone: '',
+            area: '',
+            isHome: false,
+            isIndividualHouse: true,
+            commissionBps: 0,
+            publicationCommissionBps: {},
+            openingBalancePaise: 0,
+            openingBalanceDate: date,
+            defaultQty: {},
+            sortOrder: prev.parties.length + 1,
+            active: true,
+          };
+          parties = [...prev.parties, created];
+        }
+
+        let supplies = prev.supplies;
+        for (const item of validItems) {
+          const safeQty = Math.max(0, Math.trunc(item.quantity));
+          supplies = supplies.filter(
+            (s) => !(s.date === date && s.partyId === partyId && s.publicationId === item.publicationId)
+          );
+          if (safeQty > 0) {
+            supplies = [
+              ...supplies,
+              {
+                id: makeId('sup'),
+                date,
+                partyId,
+                publicationId: item.publicationId,
+                quantity: safeQty,
+                updatedAt: now,
+              },
+            ];
+          }
+        }
+
+        return {
+          ...prev,
+          updatedAt: now,
+          parties,
+          partyNameHistory: addNameToHistory(prev.partyNameHistory, name),
+          supplies,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: 'create',
+            entityType: 'supply_bill',
+            entityId: `${date}:${partyId}`,
+            summary: `Created Supply Bill for ${name} on ${date} (${validItems.length} item(s)).`,
+          }),
+        };
+      });
+
+      // Return deterministic matching ID for selection after React commits state
+      const match = db.parties.find(
+        (p) => p.nameEn.trim().toLowerCase() === lower || p.nameTa.trim().toLowerCase() === lower
+      );
+      return match?.id ?? partyId;
+    },
+    [db.parties]
   );
 
   const addPayment = useCallback(
     (payment: Omit<PaymentEntry, 'id' | 'createdAt'>): boolean => {
-      if (!ensureDateEditable(payment.date)) return false;
       const safePaise: Paise = Math.max(0, Math.trunc(payment.amountPaise));
       if (safePaise <= 0) return false;
       const normNote = (payment.note ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -531,12 +744,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (p.note ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === normNote
       );
       if (isDuplicate) {
-        notify(
-          language === 'ta'
-            ? 'இதே வசூல் பதிவு ஏற்கனவே உள்ளது (நகல் தடுக்கப்பட்டது)'
-            : 'Duplicate payment skipped — identical record already exists',
-          'warning'
-        );
+        notify('Duplicate payment skipped — identical record already exists.', 'warning');
         return false;
       }
       const now = new Date().toISOString();
@@ -557,72 +765,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             action: 'create',
             entityType: 'payment',
             entityId: entry.id,
-            summary: `Payment ₹${(safePaise / 100).toFixed(2)} from ${party?.nameEn ?? payment.partyId} (${payment.mode}) on ${payment.date}.`,
+            summary: `Payment Rs.${(safePaise / 100).toFixed(2)} from ${party?.nameEn ?? payment.partyId} (${payment.mode}) on ${payment.date}.`,
           }),
         };
       });
       return true;
     },
-    [db.payments, ensureDateEditable, language, notify]
+    [db.payments, notify]
   );
 
-  const updatePayment = useCallback(
-    (payment: PaymentEntry): boolean => {
-      if (!ensureDateEditable(payment.date)) return false;
-      const safePaise: Paise = Math.max(0, Math.trunc(payment.amountPaise));
-      if (safePaise <= 0) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        updatedAt: now,
-        payments: prev.payments.map((p) =>
-          p.id === payment.id ? { ...payment, amountPaise: safePaise } : p
-        ),
-        cashEntries: prev.cashEntries.map((c) =>
-          c.linkedPaymentId === payment.id
-            ? { ...c, date: payment.date, amountPaise: safePaise }
-            : c
-        ),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'bills',
-          action: 'update',
-          entityType: 'payment',
-          entityId: payment.id,
-          summary: `Updated payment ₹${(safePaise / 100).toFixed(2)} (${payment.mode}) on ${payment.date}.`,
-        }),
-      }));
-      return true;
-    },
-    [ensureDateEditable]
-  );
+  const updatePayment = useCallback((payment: PaymentEntry): boolean => {
+    const safePaise: Paise = Math.max(0, Math.trunc(payment.amountPaise));
+    if (safePaise <= 0) return false;
+    const now = new Date().toISOString();
+    setDb((prev) => ({
+      ...prev,
+      updatedAt: now,
+      payments: prev.payments.map((p) =>
+        p.id === payment.id ? { ...payment, amountPaise: safePaise } : p
+      ),
+      cashEntries: prev.cashEntries.map((c) =>
+        c.linkedPaymentId === payment.id
+          ? { ...c, date: payment.date, amountPaise: safePaise }
+          : c
+      ),
+      auditLogs: appendAudit(prev.auditLogs, {
+        screen: 'bills',
+        action: 'update',
+        entityType: 'payment',
+        entityId: payment.id,
+        summary: `Updated payment Rs.${(safePaise / 100).toFixed(2)} (${payment.mode}) on ${payment.date}.`,
+      }),
+    }));
+    return true;
+  }, []);
 
   const deletePayment = useCallback(
-    (paymentId: string): boolean => {
+    (paymentId: string) => {
       const target = db.payments.find((p) => p.id === paymentId);
-      if (!target) return false;
-      if (!ensureDateEditable(target.date)) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        updatedAt: now,
-        payments: prev.payments.filter((p) => p.id !== paymentId),
-        cashEntries: prev.cashEntries.filter((c) => c.linkedPaymentId !== paymentId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'bills',
-          action: 'delete',
-          entityType: 'payment',
-          entityId: paymentId,
-          summary: `Deleted payment ₹${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
+      if (!target) return;
+      mutateWithUndo(
+        `Deleted payment Rs.${(target.amountPaise / 100).toFixed(2)}`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          payments: prev.payments.filter((p) => p.id !== paymentId),
+          cashEntries: prev.cashEntries.filter((c) => c.linkedPaymentId !== paymentId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: 'delete',
+            entityType: 'payment',
+            entityId: paymentId,
+            summary: `Deleted payment Rs.${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
+          }),
         }),
-      }));
-      return true;
+        'warning'
+      );
     },
-    [db.payments, ensureDateEditable]
+    [db.payments, mutateWithUndo]
   );
 
   const addCashEntry = useCallback(
     (entry: Omit<CashBookEntry, 'id' | 'createdAt'>): boolean => {
-      if (!ensureDateEditable(entry.date)) return false;
       const safePaise = Math.max(0, Math.trunc(entry.amountPaise));
       if (safePaise <= 0) return false;
       const normDesc = entry.description.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -635,12 +839,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           c.description.trim().toLowerCase().replace(/\s+/g, ' ') === normDesc
       );
       if (isDuplicate) {
-        notify(
-          language === 'ta'
-            ? 'இதே ரொக்கப் பதிவு ஏற்கனவே உள்ளது (நகல் தடுக்கப்பட்டது)'
-            : 'Duplicate cash book entry skipped — identical record already exists',
-          'warning'
-        );
+        notify('Duplicate cash entry skipped — identical record already exists.', 'warning');
         return false;
       }
       const now = new Date().toISOString();
@@ -660,57 +859,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             action: 'create',
             entityType: 'cash_entry',
             entityId: next.id,
-            summary: `Cash book ${entry.type} ₹${(safePaise / 100).toFixed(2)} on ${entry.date}: ${entry.description}`,
+            summary: `Cash ${entry.type} Rs.${(safePaise / 100).toFixed(2)} on ${entry.date}: ${entry.description}`,
           }),
         };
       });
       return true;
     },
-    [db.cashEntries, ensureDateEditable, language, notify]
+    [db.cashEntries, notify]
   );
 
-  const updateCashEntry = useCallback(
-    (entry: CashBookEntry): boolean => {
-      if (!ensureDateEditable(entry.date)) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        updatedAt: now,
-        cashEntries: prev.cashEntries.map((c) => (c.id === entry.id ? entry : c)),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'cashbook',
-          action: 'update',
-          entityType: 'cash_entry',
-          entityId: entry.id,
-          summary: `Updated cash entry (${entry.type}) ₹${(entry.amountPaise / 100).toFixed(2)} on ${entry.date}.`,
-        }),
-      }));
-      return true;
-    },
-    [ensureDateEditable]
-  );
+  const updateCashEntry = useCallback((entry: CashBookEntry): boolean => {
+    const now = new Date().toISOString();
+    setDb((prev) => ({
+      ...prev,
+      updatedAt: now,
+      cashEntries: prev.cashEntries.map((c) => (c.id === entry.id ? entry : c)),
+      auditLogs: appendAudit(prev.auditLogs, {
+        screen: 'cashbook',
+        action: 'update',
+        entityType: 'cash_entry',
+        entityId: entry.id,
+        summary: `Updated cash entry (${entry.type}) Rs.${(entry.amountPaise / 100).toFixed(2)} on ${entry.date}.`,
+      }),
+    }));
+    return true;
+  }, []);
 
   const deleteCashEntry = useCallback(
-    (entryId: string): boolean => {
+    (entryId: string) => {
       const target = db.cashEntries.find((c) => c.id === entryId);
-      if (!target) return false;
-      if (!ensureDateEditable(target.date)) return false;
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        updatedAt: now,
-        cashEntries: prev.cashEntries.filter((c) => c.id !== entryId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'cashbook',
-          action: 'delete',
-          entityType: 'cash_entry',
-          entityId: entryId,
-          summary: `Deleted cash entry (${target.type}) ₹${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
+      if (!target) return;
+      mutateWithUndo(
+        `Deleted cash entry: ${target.description}`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          cashEntries: prev.cashEntries.filter((c) => c.id !== entryId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'cashbook',
+            action: 'delete',
+            entityType: 'cash_entry',
+            entityId: entryId,
+            summary: `Deleted cash entry (${target.type}) Rs.${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
+          }),
         }),
-      }));
-      return true;
+        'warning'
+      );
     },
-    [db.cashEntries, ensureDateEditable]
+    [db.cashEntries, mutateWithUndo]
   );
 
   const upsertCashHead = useCallback((head: CashBookHead) => {
@@ -718,7 +914,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDb((prev) => {
       const normKey = `${head.nameTa.trim().toLowerCase()}|${head.nameEn.trim().toLowerCase()}`;
       const match = prev.cashHeads.find(
-        (h) => h.id === head.id || `${h.nameTa.trim().toLowerCase()}|${h.nameEn.trim().toLowerCase()}` === normKey
+        (h) =>
+          h.id === head.id ||
+          `${h.nameTa.trim().toLowerCase()}|${h.nameEn.trim().toLowerCase()}` === normKey
       );
       const nextHead = match ? { ...head, id: match.id } : head;
       return {
@@ -732,18 +930,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           action: match ? 'update' : 'create',
           entityType: 'cash_head',
           entityId: nextHead.id,
-          summary: `${match ? 'Updated' : 'Added'} cash book head: ${head.nameEn}`,
+          summary: `${match ? 'Updated' : 'Added'} cash head: ${head.nameEn}`,
         }),
       };
     });
   }, []);
+
+  const deleteCashHead = useCallback(
+    (headId: string) => {
+      const target = db.cashHeads.find((h) => h.id === headId);
+      if (!target) return;
+      mutateWithUndo(
+        `Deleted head "${target.nameEn}"`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          cashHeads: prev.cashHeads.filter((h) => h.id !== headId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'cashbook',
+            action: 'delete',
+            entityType: 'cash_head',
+            entityId: headId,
+            summary: `Deleted cash head: ${target.nameEn}`,
+          }),
+        }),
+        'warning'
+      );
+    },
+    [db.cashHeads, mutateWithUndo]
+  );
 
   const upsertPublication = useCallback((pub: Publication) => {
     const now = new Date().toISOString();
     setDb((prev) => {
       const normKey = `${pub.nameTa.trim().toLowerCase()}|${pub.nameEn.trim().toLowerCase()}`;
       const match = prev.publications.find(
-        (p) => p.id === pub.id || `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}` === normKey
+        (p) =>
+          p.id === pub.id ||
+          `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}` === normKey
       );
       const nextPub = match ? { ...pub, id: match.id } : pub;
       return {
@@ -757,11 +981,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           action: match ? 'update' : 'create',
           entityType: 'publication',
           entityId: nextPub.id,
-          summary: `${match ? 'Updated' : 'Added'} publication: ${pub.nameEn} (${pub.nameTa})`,
+          summary: `${match ? 'Updated' : 'Added'} newspaper: ${pub.nameEn}`,
         }),
       };
     });
   }, []);
+
+  const deletePublication = useCallback(
+    (pubId: string) => {
+      const target = db.publications.find((p) => p.id === pubId);
+      if (!target) return;
+      mutateWithUndo(
+        `Deleted newspaper "${target.nameEn}"`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          publications: prev.publications.filter((p) => p.id !== pubId),
+          rateRules: prev.rateRules.filter((r) => r.publicationId !== pubId),
+          purchases: prev.purchases.filter((x) => x.publicationId !== pubId),
+          supplies: prev.supplies.filter((x) => x.publicationId !== pubId),
+          returns: prev.returns.filter((x) => x.publicationId !== pubId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'masters',
+            action: 'delete',
+            entityType: 'publication',
+            entityId: pubId,
+            summary: `Deleted newspaper: ${target.nameEn}`,
+          }),
+        }),
+        'warning'
+      );
+    },
+    [db.publications, mutateWithUndo]
+  );
 
   const upsertRateRule = useCallback((rule: RateRule) => {
     const now = new Date().toISOString();
@@ -773,13 +1025,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             r.effectiveFrom === rule.effectiveFrom &&
             r.weekday === rule.weekday)
       );
-      const nextRule = match ? { ...rule, id: match.id } : rule;
+      const nextRule = match ? { ...rule, id: match.id, isConfirmed: true } : { ...rule, isConfirmed: true };
       const pub = prev.publications.find((p) => p.id === rule.publicationId);
-      const updatedPubs = rule.isConfirmed
-        ? prev.publications.map((p) =>
-            p.id === rule.publicationId ? { ...p, rateConfirmed: true } : p
-          )
-        : prev.publications;
+      const updatedPubs = prev.publications.map((p) =>
+        p.id === rule.publicationId ? { ...p, rateConfirmed: true } : p
+      );
       const retained = prev.rateRules.filter(
         (r) =>
           !(
@@ -798,98 +1048,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           action: match ? 'update' : 'create',
           entityType: 'rate_rule',
           entityId: nextRule.id,
-          summary: `Rate for ${pub?.nameEn ?? rule.publicationId} from ${rule.effectiveFrom}${rule.weekday !== null ? ` (weekday ${rule.weekday})` : ''}: ₹${(rule.ratePaise / 100).toFixed(2)}`,
+          summary: `Rate for ${pub?.nameEn ?? rule.publicationId} from ${rule.effectiveFrom}${rule.weekday !== null ? ` (weekday ${rule.weekday})` : ''}: Rs.${(rule.ratePaise / 100).toFixed(2)}`,
         }),
       };
     });
   }, []);
 
-  const deleteCashHead = useCallback((headId: string) => {
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const target = prev.cashHeads.find((h) => h.id === headId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        updatedAt: now,
-        cashHeads: prev.cashHeads.filter((h) => h.id !== headId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'cashbook',
-          action: 'delete',
-          entityType: 'cash_head',
-          entityId: headId,
-          summary: `Deleted cash book head: ${target.nameEn}`,
+  const deleteRateRule = useCallback(
+    (ruleId: string) => {
+      const target = db.rateRules.find((r) => r.id === ruleId);
+      if (!target) return;
+      mutateWithUndo(
+        'Deleted rate rule',
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          rateRules: prev.rateRules.filter((r) => r.id !== ruleId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'masters',
+            action: 'delete',
+            entityType: 'rate_rule',
+            entityId: ruleId,
+            summary: `Deleted rate rule ${target.publicationId} (${target.effectiveFrom}).`,
+          }),
         }),
-      };
-    });
-  }, []);
-
-  const deletePublication = useCallback((pubId: string) => {
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const target = prev.publications.find((p) => p.id === pubId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        updatedAt: now,
-        publications: prev.publications.filter((p) => p.id !== pubId),
-        rateRules: prev.rateRules.filter((r) => r.publicationId !== pubId),
-        purchases: prev.purchases.filter((x) => x.publicationId !== pubId),
-        supplies: prev.supplies.filter((x) => x.publicationId !== pubId),
-        returns: prev.returns.filter((x) => x.publicationId !== pubId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'masters',
-          action: 'delete',
-          entityType: 'publication',
-          entityId: pubId,
-          summary: `Deleted publication and related records: ${target.nameEn}`,
-        }),
-      };
-    });
-  }, []);
-
-  const deleteParty = useCallback((partyId: string) => {
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const target = prev.parties.find((p) => p.id === partyId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        updatedAt: now,
-        parties: prev.parties.filter((p) => p.id !== partyId),
-        supplies: prev.supplies.filter((x) => x.partyId !== partyId),
-        returns: prev.returns.filter((x) => x.partyId !== partyId),
-        payments: prev.payments.filter((x) => x.partyId !== partyId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'masters',
-          action: 'delete',
-          entityType: 'party',
-          entityId: partyId,
-          summary: `Deleted party and related records: ${target.nameEn}`,
-        }),
-      };
-    });
-  }, []);
-
-  const deleteRateRule = useCallback((ruleId: string) => {
-    const now = new Date().toISOString();
-    setDb((prev) => {
-      const target = prev.rateRules.find((r) => r.id === ruleId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        updatedAt: now,
-        rateRules: prev.rateRules.filter((r) => r.id !== ruleId),
-        auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'masters',
-          action: 'delete',
-          entityType: 'rate_rule',
-          entityId: ruleId,
-          summary: `Deleted rate rule ${target.publicationId} (${target.effectiveFrom}).`,
-        }),
-      };
-    });
-  }, []);
+        'warning'
+      );
+    },
+    [db.rateRules, mutateWithUndo]
+  );
 
   const upsertParty = useCallback((party: Party) => {
     const now = new Date().toISOString();
@@ -907,16 +1094,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         parties: match
           ? prev.parties.map((p) => (p.id === match.id ? nextParty : p))
           : [...prev.parties, nextParty],
+        partyNameHistory: addNameToHistory(
+          addNameToHistory(prev.partyNameHistory, party.nameEn),
+          party.nameTa
+        ),
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'masters',
           action: match ? 'update' : 'create',
           entityType: 'party',
           entityId: nextParty.id,
-          summary: `${match ? 'Updated' : 'Added'} party: ${party.nameEn} (${party.nameTa})`,
+          summary: `${match ? 'Updated' : 'Added'} party: ${party.nameEn}`,
         }),
       };
     });
   }, []);
+
+  const deleteParty = useCallback(
+    (partyId: string) => {
+      const target = db.parties.find((p) => p.id === partyId);
+      if (!target) return;
+      mutateWithUndo(
+        `Deleted party "${target.nameEn}"`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          parties: prev.parties.filter((p) => p.id !== partyId),
+          supplies: prev.supplies.filter((x) => x.partyId !== partyId),
+          returns: prev.returns.filter((x) => x.partyId !== partyId),
+          payments: prev.payments.filter((x) => x.partyId !== partyId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'masters',
+            action: 'delete',
+            entityType: 'party',
+            entityId: partyId,
+            summary: `Deleted party: ${target.nameEn}`,
+          }),
+        }),
+        'warning'
+      );
+    },
+    [db.parties, mutateWithUndo]
+  );
 
   const updateSettings = useCallback((patch: Partial<AgencySettings>, summary = 'Updated agency settings') => {
     const now = new Date().toISOString();
@@ -925,7 +1143,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updatedAt: now,
       settings: { ...prev.settings, ...patch },
       auditLogs: appendAudit(prev.auditLogs, {
-        screen: 'settings',
+        screen: 'backup',
         action: 'settings',
         entityType: 'settings',
         entityId: 'agency',
@@ -933,26 +1151,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }),
     }));
   }, []);
-
-  const changePin = useCallback(
-    (currentPin: string, newPin: string): { ok: boolean; error?: string } => {
-      if (db.settings.pinEnabled && !verifyPin(currentPin)) {
-        return {
-          ok: false,
-          error: language === 'ta' ? 'தற்போதைய PIN தவறு' : 'Current PIN is incorrect',
-        };
-      }
-      if (!/^\d{4,8}$/.test(newPin.trim())) {
-        return {
-          ok: false,
-          error: language === 'ta' ? '4 முதல் 8 இலக்க எண் PIN உள்ளிடவும்' : 'PIN must be 4 to 8 digits',
-        };
-      }
-      updateSettings({ pinHash: hashPinSync(newPin.trim()), pinEnabled: true }, 'Changed local security PIN.');
-      return { ok: true };
-    },
-    [db.settings.pinEnabled, language, updateSettings, verifyPin]
-  );
 
   const createManualBackup = useCallback(
     (downloadFile = true) => {
@@ -965,7 +1163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setDb((prev) => ({
         ...prev,
         auditLogs: appendAudit(prev.auditLogs, {
-          screen: 'settings',
+          screen: 'backup',
           action: 'backup',
           entityType: 'backup',
           entityId: snaps[0]?.id ?? 'manual',
@@ -973,20 +1171,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       }));
       if (downloadFile) downloadJsonBackup(db, 'manual');
-      notify(language === 'ta' ? 'காப்புநகல் சேமிக்கப்பட்டது' : 'Backup saved successfully', 'success');
+      notify('Backup saved successfully', 'success');
     },
-    [db, language, notify]
+    [db, notify]
   );
 
   const restoreFromDatabase = useCallback(
     (nextDb: LedgerDatabase, sourceLabel: string) => {
-      const preSnaps = localLedgerRepository.createBackup(db, `Pre-restore safety copy`, 'pre_restore');
+      const preSnaps = localLedgerRepository.createBackup(db, 'Pre-restore safety copy', 'pre_restore');
       setBackups(preSnaps);
       const restored: LedgerDatabase = {
         ...nextDb,
         updatedAt: new Date().toISOString(),
         auditLogs: appendAudit(nextDb.auditLogs, {
-          screen: 'settings',
+          screen: 'backup',
           action: 'restore',
           entityType: 'database',
           entityId: sourceLabel,
@@ -994,12 +1192,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       };
       setDb(restored);
-      setLanguageState(restored.settings.defaultLanguage);
-      setTextScaleState(restored.settings.textScale);
-      setUnlockedDates([]);
-      notify(language === 'ta' ? 'தரவு மீட்டமைக்கப்பட்டது' : 'Database restored successfully', 'success');
+      notify('Database restored successfully', 'success');
     },
-    [db, language, notify]
+    [db, notify]
   );
 
   const removeDuplicateData = useCallback((): number => {
@@ -1017,112 +1212,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...dbRes.db,
         updatedAt: new Date().toISOString(),
         auditLogs: appendAudit(dbRes.db.auditLogs, {
-          screen: 'settings',
+          screen: 'backup',
           action: 'delete',
           entityType: 'deduplicate',
           entityId: 'database',
-          summary: `Removed ${dbRes.totalRemoved} duplicate database record(s) and ${bakRes.removed} duplicate backup snapshot(s).`,
+          summary: `Removed ${dbRes.totalRemoved} duplicate record(s) and ${bakRes.removed} duplicate backup(s).`,
         }),
       });
     }
 
     notify(
       total > 0
-        ? pickText(
-            language,
-            `${total} நகல் பதிவுகள் நீக்கப்பட்டன`,
-            `Removed ${total} duplicate record(s)`
-          )
-        : pickText(
-            language,
-            'நகல் தரவு எதுவும் இல்லை — தரவுத்தளம் சுத்தமாக உள்ளது',
-            'No duplicates found — database is clean'
-          ),
+        ? `Removed ${total} duplicate record(s)`
+        : 'No duplicates found — database is clean',
       total > 0 ? 'success' : 'info'
     );
     return total;
-  }, [backups, db, language, notify]);
+  }, [backups, db, notify]);
 
   const clearAllData = useCallback(() => {
+    const snapshot = db;
     clearAllStorage();
     const empty = createEmptyDatabase();
     setDb(empty);
     setBackups([]);
-    setLanguageState(empty.settings.defaultLanguage);
-    setTextScaleState(empty.settings.textScale);
-    setUnlockedDates([]);
     setSelectedDate(getTodayISO());
-    notify(
-      pickText(
-        language,
-        'அனைத்து லெட்ஜர் தரவுகளும் நீக்கப்பட்டன',
-        'All ledger data cleared'
-      ),
-      'info'
-    );
-  }, [language, notify]);
+    notify('All ledger data cleared', 'info', () => {
+      setDb(snapshot);
+    });
+  }, [db, notify]);
 
-  // Global keyboard shortcuts (Alt+1..0 for navigation, Alt+L for language toggle)
+  // Global Alt+1..9 screen shortcuts
   useEffect(() => {
     const screenMap: Record<string, ScreenId> = {
       '1': 'dashboard',
       '2': 'purchase',
       '3': 'supply',
-      '4': 'returns',
-      '5': 'stock',
-      '6': 'bills',
-      '7': 'cashbook',
-      '8': 'reports',
-      '9': 'masters',
-      '0': 'settings',
+      '4': 'stock',
+      '5': 'bills',
+      '6': 'cashbook',
+      '7': 'reports',
+      '8': 'masters',
+      '9': 'backup',
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isAppLocked) return;
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        if (e.key in screenMap) {
-          e.preventDefault();
-          setActiveScreen(screenMap[e.key]);
-        } else if (e.key.toLowerCase() === 'l') {
-          e.preventDefault();
-          setLanguage(language === 'ta' ? 'en' : 'ta');
-        }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key in screenMap) {
+        e.preventDefault();
+        setActiveScreen(screenMap[e.key]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAppLocked, language, setLanguage]);
+  }, []);
 
   const value: AppContextValue = {
     db,
     backups,
-    language,
-    textScale,
     activeScreen,
     selectedDate,
-    isAppLocked,
-    isDateLocked,
-    unlockedDates,
+    saveStatus,
     toasts,
-    setLanguage,
-    setTextScale,
     setActiveScreen,
     setSelectedDate,
-    unlockAppWithPin,
-    lockApp,
-    unlockDateWithPin,
-    relockDate,
-    verifyPin,
-    requestUnlockModal: (mode) => setPinModalMode(mode),
-    pinModalMode,
-    closePinModal: () => setPinModalMode(null),
     notify,
     dismissToast,
     setPurchaseQty,
+    setPurchaseSuppliedOverride,
+    setPurchaseBalanceOverride,
+    resetPurchaseOverrides,
     copyPurchasesFromDate,
     setSupplyQty,
     batchSetSupplies,
     clearDaySupplies,
     setReturnQty,
+    addPartyByName,
+    renameParty,
+    createQuickSupplyBill,
     addPayment,
     updatePayment,
     deletePayment,
@@ -1138,7 +1303,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     upsertParty,
     deleteParty,
     updateSettings,
-    changePin,
     createManualBackup,
     restoreFromDatabase,
     removeDuplicateData,

@@ -172,7 +172,12 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
       }
     }
   }
-  const purchases = [...purchaseByKey.values()].filter((p) => p.quantity > 0);
+  const purchases = [...purchaseByKey.values()].filter(
+    (p) =>
+      p.quantity > 0 ||
+      (p.suppliedOverride !== null && p.suppliedOverride !== undefined) ||
+      (p.balanceOverride !== null && p.balanceOverride !== undefined)
+  );
 
   // 5. Supplies (unique by date + partyId + publicationId; latest updatedAt wins)
   const supplyByKey = new Map<string, SupplyEntry>();
@@ -324,12 +329,26 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
 
   const totalRemoved = Object.values(stats).reduce((sum, n) => sum + n, 0);
 
+  // Deduplicate partyNameHistory case-insensitively while preserving display casing
+  const seenNames = new Set<string>();
+  const partyNameHistory: string[] = [];
+  for (const name of [...(input.partyNameHistory ?? []), ...parties.flatMap((p) => [p.nameEn, p.nameTa])]) {
+    const cleaned = (name ?? '').trim();
+    if (!cleaned) continue;
+    const key = norm(cleaned);
+    if (!seenNames.has(key)) {
+      seenNames.add(key);
+      partyNameHistory.push(cleaned);
+    }
+  }
+
   return {
     db: {
       ...input,
       publications,
       rateRules,
       parties,
+      partyNameHistory,
       purchases,
       supplies,
       returns,

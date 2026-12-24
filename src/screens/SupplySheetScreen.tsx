@@ -1,64 +1,49 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Copy, Home, Keyboard, Plus, Printer, Search, Sparkles, Trash2 } from 'lucide-react';
-import {
-  computeStockSummary,
-  findPreviousSupplyDate,
-  formatDateIN,
-} from '../domain/calculations';
+import { Pencil, Plus, Printer, Search, Trash2, Check, X } from 'lucide-react';
+import { computeStockSummary, formatDateIN } from '../domain/calculations';
 import { formatQty } from '../domain/money';
-import { STRINGS, partyLabel, pickText, pubLabel } from '../i18n/strings';
+import { STRINGS, partyLabel, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { printWithMode } from '../utils/export';
-import { Badge, Button, Card, DayLockBanner, PageHeader } from '../components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
 
 export const SupplySheetScreen: React.FC = () => {
   const {
     db,
-    language,
     selectedDate,
-    isDateLocked,
     setSupplyQty,
-    setPurchaseQty,
-    upsertParty,
-    batchSetSupplies,
+    setReturnQty,
+    addPartyByName,
+    renameParty,
+    deleteParty,
     clearDaySupplies,
-    setActiveScreen,
     notify,
   } = useApp();
 
   const [query, setQuery] = useState('');
-  const [showAllPubs, setShowAllPubs] = useState(true);
-  const [showQuickParty, setShowQuickParty] = useState(false);
-  const [quickPartyName, setQuickPartyName] = useState('');
-  const [quickPartyArea, setQuickPartyArea] = useState('');
-  const [quickPartyHome, setQuickPartyHome] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [editNameValue, setEditNameValue] = useState('');
+  const addInputRef = useRef<HTMLInputElement | null>(null);
   const cellRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
 
-  const pubs = useMemo(() => {
-    const active = [...db.publications]
-      .filter((p) => p.active)
-      .sort((a, b) => a.sortOrder - b.sortOrder);
-    if (showAllPubs) return active;
-    return active.filter((p) => {
-      const hasSupply = db.supplies.some((s) => s.date === selectedDate && s.publicationId === p.id && s.quantity > 0);
-      const hasPur = db.purchases.some((x) => x.date === selectedDate && x.publicationId === p.id && x.quantity > 0);
-      return hasSupply || hasPur;
-    });
-  }, [db.publications, db.supplies, db.purchases, selectedDate, showAllPubs]);
+  const pubs = useMemo(
+    () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
+    [db.publications]
+  );
 
+  // Exclude archived parties; keep old isHome entries intact in storage & editable if active
   const parties = useMemo(() => {
     const q = query.trim().toLowerCase();
     return [...db.parties]
-      .filter((p) => p.active)
-      .sort((a, b) => {
-        if (a.isHome !== b.isHome) return a.isHome ? 1 : -1;
-        return a.sortOrder - b.sortOrder;
-      })
+      .filter((p) => p.active && !p.isHome)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
       .filter(
         (p) =>
           !q ||
-          p.nameTa.toLowerCase().includes(q) ||
           p.nameEn.toLowerCase().includes(q) ||
+          p.nameTa.toLowerCase().includes(q) ||
           p.area.toLowerCase().includes(q)
       );
   }, [db.parties, query]);
@@ -66,12 +51,18 @@ export const SupplySheetScreen: React.FC = () => {
   const supplyMap = useMemo(() => {
     const map = new Map<string, number>();
     for (const s of db.supplies) {
-      if (s.date === selectedDate) {
-        map.set(`${s.partyId}::${s.publicationId}`, s.quantity);
-      }
+      if (s.date === selectedDate) map.set(`${s.partyId}::${s.publicationId}`, s.quantity);
     }
     return map;
   }, [db.supplies, selectedDate]);
+
+  const returnMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of db.returns) {
+      if (r.date === selectedDate) map.set(`${r.partyId}::${r.publicationId}`, r.quantity);
+    }
+    return map;
+  }, [db.returns, selectedDate]);
 
   const stock = useMemo(
     () =>
@@ -93,71 +84,23 @@ export const SupplySheetScreen: React.FC = () => {
     [stock.rows]
   );
 
-  const prevDate = useMemo(() => findPreviousSupplyDate(selectedDate, db), [selectedDate, db]);
+  const suggestions = useMemo(() => {
+    const needle = newName.trim().toLowerCase();
+    const activeNames = new Set(parties.map((p) => partyLabel(p).toLowerCase()));
+    return db.partyNameHistory
+      .filter((name) => !activeNames.has(name.trim().toLowerCase()))
+      .filter((name) => !needle || name.toLowerCase().includes(needle))
+      .slice(0, 8);
+  }, [db.partyNameHistory, newName, parties]);
 
-  const handlePrefillYesterday = () => {
-    if (!prevDate) {
-      notify(
-        pickText(language, 'முந்தைய நாள் வழங்கல் பதிவு இல்லை', 'No previous supply date found'),
-        'info'
-      );
-      return;
-    }
-    const items = db.supplies
-      .filter((s) => s.date === prevDate)
-      .map((s) => ({
-        partyId: s.partyId,
-        publicationId: s.publicationId,
-        quantity: s.quantity,
-      }));
-    if (batchSetSupplies(selectedDate, items, `Prefilled supply sheet from ${prevDate}`)) {
-      notify(
-        pickText(
-          language,
-          `${formatDateIN(prevDate)} அளவுகள் நிரப்பப்பட்டன`,
-          `Prefilled quantities from ${formatDateIN(prevDate)}`
-        ),
-        'success'
-      );
-    }
-  };
-
-  const handlePrefillDefaults = () => {
-    const items: Array<{ partyId: string; publicationId: string; quantity: number }> = [];
-    for (const party of db.parties.filter((p) => p.active)) {
-      for (const [publicationId, quantity] of Object.entries(party.defaultQty)) {
-        if (quantity > 0) items.push({ partyId: party.id, publicationId, quantity });
-      }
-    }
-    if (batchSetSupplies(selectedDate, items, `Prefilled supply sheet from party defaults`)) {
-      notify(
-        pickText(language, 'இயல்புநிலை அளவுகள் நிரப்பப்பட்டன', 'Prefilled from default party quantities'),
-        'success'
-      );
-    }
-  };
-
-  const handleClearDay = () => {
-    if (
-      !window.confirm(
-        pickText(
-          language,
-          `${formatDateIN(selectedDate)} தேதிக்கான எல்லா வழங்கல் அளவுகளையும் அழிக்கவா?`,
-          `Clear all supply entries for ${formatDateIN(selectedDate)}?`
-        )
-      )
-    ) {
-      return;
-    }
-    if (clearDaySupplies(selectedDate)) {
-      notify(pickText(language, 'வழங்கல் பட்டியல் அழிக்கப்பட்டது', 'Cleared day supply entries'), 'warning');
-    }
-  };
+  // Flat row list: for each party -> row 2*i = Supplied, row 2*i+1 = Return
+  const totalGridRows = parties.length * 2;
 
   const focusCell = (rowIdx: number, colIdx: number) => {
-    if (rowIdx < 0 || rowIdx >= parties.length || colIdx < 0 || colIdx >= pubs.length) return;
-    const key = `${parties[rowIdx].id}::${pubs[colIdx].id}`;
-    const el = cellRefs.current.get(key);
+    if (rowIdx < 0 || rowIdx >= totalGridRows || colIdx < 0 || colIdx >= pubs.length) return;
+    const party = parties[Math.floor(rowIdx / 2)];
+    const kind = rowIdx % 2 === 0 ? 'sup' : 'ret';
+    const el = cellRefs.current.get(`${kind}::${party.id}::${pubs[colIdx].id}`);
     if (el) {
       el.focus();
       el.select();
@@ -181,7 +124,7 @@ export const SupplySheetScreen: React.FC = () => {
       case 'ArrowDown':
       case 'Enter':
         e.preventDefault();
-        if (rowIdx + 1 < parties.length) {
+        if (rowIdx + 1 < totalGridRows) {
           focusCell(rowIdx + 1, colIdx);
         } else if (colIdx + 1 < pubs.length) {
           focusCell(0, colIdx + 1);
@@ -197,354 +140,431 @@ export const SupplySheetScreen: React.FC = () => {
     }
   };
 
+  const handleAddName = (nameToAdd: string) => {
+    const trimmed = nameToAdd.trim();
+    if (!trimmed) return;
+    addPartyByName(trimmed);
+    setNewName('');
+    setShowSuggestions(false);
+    notify(`Added "${trimmed}"`, 'success');
+  };
+
+  const handleDeleteParty = (partyId: string, label: string) => {
+    if (!window.confirm(`Delete "${label}" and its supply/return entries?`)) return;
+    deleteParty(partyId);
+  };
+
+  const handleRenameSubmit = (partyId: string) => {
+    if (!editNameValue.trim()) return;
+    renameParty(partyId, editNameValue);
+    setEditingPartyId(null);
+    setEditNameValue('');
+  };
+
+  const handleClearDay = () => {
+    if (!window.confirm(`Clear all supplied and return entries for ${formatDateIN(selectedDate)}?`)) {
+      return;
+    }
+    clearDaySupplies(selectedDate);
+  };
+
   return (
     <div>
       <PageHeader
-        title={`${STRINGS.supply.title[language]} — ${formatDateIN(selectedDate)}`}
-        subtitle={STRINGS.supply.subtitle[language]}
+        title={`${STRINGS.supply.title} — ${formatDateIN(selectedDate)}`}
+        subtitle={STRINGS.supply.subtitle}
         actions={
           <>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handlePrefillYesterday}
-              disabled={!prevDate || isDateLocked}
-            >
-              <Copy className="h-3.5 w-3.5" />
-              {STRINGS.supply.prefillPrev[language]}
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={handlePrefillDefaults}
-              disabled={isDateLocked}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {STRINGS.supply.prefillDefault[language]}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleClearDay}
-              disabled={isDateLocked}
-            >
-              <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
-              {STRINGS.supply.clearDay[language]}
-            </Button>
+            {parties.length > 0 && (
+              <Button variant="ghost" size="sm" onClick={handleClearDay}>
+                <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                {STRINGS.supply.clearDay}
+              </Button>
+            )}
             <Button variant="secondary" size="sm" onClick={() => printWithMode('a4', true)}>
-              <Printer className="h-3.5 w-3.5" />
-              {STRINGS.printA4[language]}
+              <Printer className="h-4 w-4" />
+              {STRINGS.printA4}
             </Button>
           </>
         }
       />
 
-      <DayLockBanner />
-
-      {/* Search & Keyboard Hint Bar */}
+      {/* Search & Keyboard Hint */}
       <div className="no-print mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={STRINGS.search[language]}
-              className="w-56 rounded-lg border border-[var(--border-strong)] bg-white py-1.5 pl-8 pr-3 text-sm"
-            />
-          </div>
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-white px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-            <input
-              type="checkbox"
-              checked={showAllPubs}
-              onChange={(e) => setShowAllPubs(e.target.checked)}
-              className="accent-[var(--accent-primary)]"
-            />
-            {STRINGS.supply.hideInactiveZero[language]} ({db.publications.filter((p) => p.active).length})
-          </label>
-          <Button size="sm" variant="primary" onClick={() => setShowQuickParty((v) => !v)}>
-            <Plus className="h-3.5 w-3.5" />
-            {pickText(language, 'முகவர் சேர்க்க', 'Add Party')}
-          </Button>
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={STRINGS.search}
+            className="w-60 rounded-lg border border-[var(--border-strong)] bg-white py-1.5 pl-9 pr-3 text-base"
+          />
         </div>
-        <div className="flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-          <Keyboard className="h-3.5 w-3.5" />
-          <span>{STRINGS.supply.keyboardHint[language]}</span>
-        </div>
+        <span className="text-xs font-medium text-[var(--ink-muted)]">
+          {STRINGS.supply.keyboardHint}
+        </span>
       </div>
-
-      {showQuickParty && (
-        <Card className="no-print mb-3 p-3">
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const name = quickPartyName.trim();
-              if (!name) return;
-              upsertParty({
-                id: `party-${Date.now()}`,
-                nameTa: name,
-                nameEn: name,
-                phone: '',
-                area: quickPartyArea.trim(),
-                isHome: quickPartyHome,
-                isIndividualHouse: quickPartyHome,
-                commissionBps: quickPartyHome ? 0 : 1000,
-                publicationCommissionBps: {},
-                openingBalancePaise: 0,
-                openingBalanceDate: selectedDate,
-                defaultQty: {},
-                sortOrder: db.parties.length + 1,
-                active: true,
-              });
-              setQuickPartyName('');
-              setQuickPartyArea('');
-              setQuickPartyHome(false);
-              setShowQuickParty(false);
-              notify(pickText(language, 'முகவர் சேர்க்கப்பட்டது', 'Party added'), 'success');
-            }}
-          >
-            <input
-              type="text"
-              autoFocus
-              value={quickPartyName}
-              onChange={(e) => setQuickPartyName(e.target.value)}
-              placeholder={pickText(language, 'முகவர் / வழி பெயர்', 'Party / Line Name')}
-              className="min-w-[180px] flex-1 rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm font-medium"
-            />
-            <input
-              type="text"
-              value={quickPartyArea}
-              onChange={(e) => setQuickPartyArea(e.target.value)}
-              placeholder={pickText(language, 'பகுதி (விருப்பம்)', 'Area (optional)')}
-              className="w-40 rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm"
-            />
-            <label className="flex items-center gap-1.5 text-xs font-medium">
-              <input
-                type="checkbox"
-                checked={quickPartyHome}
-                onChange={(e) => setQuickPartyHome(e.target.checked)}
-                className="accent-[var(--accent-primary)]"
-              />
-              {STRINGS.supply.homeTag[language]}
-            </label>
-            <Button type="submit" size="sm" variant="primary">
-              {STRINGS.add[language]}
-            </Button>
-            <Button type="button" size="sm" variant="ghost" onClick={() => setShowQuickParty(false)}>
-              {STRINGS.cancel[language]}
-            </Button>
-          </form>
-        </Card>
-      )}
 
       {/* Print Heading */}
       <div className="print-only mb-3">
         <h2 className="text-lg font-bold">
-          {pickText(language, db.settings.agencyNameTa, db.settings.agencyNameEn)} —{' '}
-          {STRINGS.supply.title[language]} ({formatDateIN(selectedDate)})
+          {db.settings.agencyNameEn} — {STRINGS.supply.title} ({formatDateIN(selectedDate)})
         </h2>
       </div>
 
-      {/* Main Ledger Grid */}
       <Card className="print-surface overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-subtle)] text-xs font-bold text-[var(--ink-primary)]">
-                <th className="sticky left-0 z-10 min-w-[190px] border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-3 text-left">
-                  {STRINGS.supply.partyCol[language]}
-                </th>
-                {pubs.map((pub) => {
-                  const st = stockByPub.get(pub.id);
-                  return (
-                    <th
-                      key={pub.id}
-                      className="min-w-[78px] border-r border-[var(--border-ledger)] px-2 py-2.5 text-center"
+        {/* Add Name Row with Autocomplete */}
+        <div className="no-print relative border-b border-[var(--border-ledger)] bg-[var(--accent-soft)]/60 p-3">
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddName(newName);
+            }}
+          >
+            <div className="relative min-w-[240px] flex-1">
+              <input
+                ref={addInputRef}
+                type="text"
+                value={newName}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => window.setTimeout(() => setShowSuggestions(false), 150)}
+                onChange={(e) => {
+                  setNewName(e.target.value);
+                  setShowSuggestions(true);
+                }}
+                placeholder="+ Add name (type or pick from previous names)..."
+                list="party-name-history"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base font-medium focus:border-[var(--accent-primary)]"
+              />
+              <datalist id="party-name-history">
+                {db.partyNameHistory.map((n) => (
+                  <option key={n} value={n} />
+                ))}
+              </datalist>
+              {showSuggestions && suggestions.length > 0 && (
+                <div className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-white shadow-lg">
+                  {suggestions.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleAddName(name);
+                      }}
+                      className="block w-full cursor-pointer px-3.5 py-2 text-left text-sm font-medium text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]"
                     >
-                      <div className="truncate font-bold">{pubLabel(pub, language)}</div>
-                      <div className="tabular-nums mt-0.5 text-[10.5px] font-medium text-[var(--ink-muted)]">
-                        {st?.isRateConfirmed ? `₹${(st.ratePaise / 100).toString()}` : STRINGS.confirmBadge[language]}
-                      </div>
-                    </th>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <Button type="submit" variant="primary" size="md">
+              <Plus className="h-4 w-4" />
+              {STRINGS.supply.addName}
+            </Button>
+          </form>
+        </div>
+
+        {parties.length === 0 ? (
+          <EmptyState
+            title="No parties added yet"
+            description="Start by adding your first party or line name above. Previously used names appear automatically."
+            actionLabel="+ Add name"
+            onAction={() => addInputRef.current?.focus()}
+          />
+        ) : (
+          <div className="max-h-[68vh] overflow-auto">
+            <table className="w-full border-collapse text-base">
+              <thead className="sticky top-0 z-20 border-b border-[var(--border-strong)] bg-[var(--bg-subtle)] text-sm font-bold text-[var(--ink-primary)]">
+                <tr>
+                  <th className="sticky left-0 z-30 min-w-[220px] border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-3 text-left">
+                    {STRINGS.supply.partyCol}
+                  </th>
+                  <th className="min-w-[84px] border-r border-[var(--border-ledger)] px-2 py-3 text-center">
+                    Row
+                  </th>
+                  {pubs.map((pub) => {
+                    const st = stockByPub.get(pub.id);
+                    return (
+                      <th
+                        key={pub.id}
+                        className="min-w-[80px] border-r border-[var(--border-ledger)] px-2 py-2.5 text-center"
+                      >
+                        <div className="truncate font-bold">{pubLabel(pub)}</div>
+                        <div className="tabular-nums mt-0.5 text-xs font-medium text-[var(--ink-muted)]">
+                          ₹{((st?.ratePaise ?? 0) / 100).toString()}
+                        </div>
+                      </th>
+                    );
+                  })}
+                  <th className="min-w-[92px] bg-[#e2e8f0] px-3 py-3 text-right">
+                    {STRINGS.total} / {STRINGS.supply.netCol}
+                  </th>
+                </tr>
+              </thead>
+
+              <tbody>
+                {parties.map((party, pIdx) => {
+                  const supRowIdx = pIdx * 2;
+                  const retRowIdx = pIdx * 2 + 1;
+                  const label = partyLabel(party);
+
+                  const partySupplied = pubs.reduce(
+                    (s, pub) => s + (supplyMap.get(`${party.id}::${pub.id}`) ?? 0),
+                    0
+                  );
+                  const partyReturns = pubs.reduce(
+                    (s, pub) => s + (returnMap.get(`${party.id}::${pub.id}`) ?? 0),
+                    0
+                  );
+                  const partyNet = partySupplied - partyReturns;
+
+                  return (
+                    <React.Fragment key={party.id}>
+                      {/* Supplied Row */}
+                      <tr className="border-t border-[var(--border-strong)] bg-white hover:bg-[var(--accent-soft)]/30">
+                        <td
+                          rowSpan={2}
+                          className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-white px-3 py-2 align-middle"
+                        >
+                          {editingPartyId === party.id ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={editNameValue}
+                                onChange={(e) => setEditNameValue(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleRenameSubmit(party.id);
+                                  if (e.key === 'Escape') setEditingPartyId(null);
+                                }}
+                                className="w-full rounded border border-[var(--accent-primary)] px-2 py-1 text-sm font-semibold"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRenameSubmit(party.id)}
+                                className="cursor-pointer rounded p-1 text-[var(--accent-in)] hover:bg-[var(--accent-in-soft)]"
+                                aria-label="Save name"
+                              >
+                                <Check className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPartyId(null)}
+                                className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+                                aria-label="Cancel rename"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-base font-bold text-[var(--ink-primary)]">
+                                  {label}
+                                </span>
+                                <div className="no-print flex shrink-0 items-center gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPartyId(party.id);
+                                      setEditNameValue(label);
+                                    }}
+                                    title="Rename"
+                                    aria-label={`Rename ${label}`}
+                                    className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteParty(party.id, label)}
+                                    title="Delete"
+                                    aria-label={`Delete ${label}`}
+                                    className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--accent-due-soft)] hover:text-[var(--accent-due)]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="mt-1">
+                                <Badge tone="primary">Net: {formatQty(partyNet)}</Badge>
+                              </div>
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="border-r border-[var(--border-ledger)] px-2 py-1.5 text-center text-xs font-bold uppercase tracking-wide text-[var(--accent-primary)]">
+                          {STRINGS.supply.suppliedRow}
+                        </td>
+
+                        {pubs.map((pub, cIdx) => {
+                          const key = `sup::${party.id}::${pub.id}`;
+                          const val = supplyMap.get(`${party.id}::${pub.id}`) ?? 0;
+                          return (
+                            <td
+                              key={pub.id}
+                              className="border-r border-[var(--border-ledger)] p-1 text-center"
+                            >
+                              <input
+                                ref={(el) => {
+                                  cellRefs.current.set(key, el);
+                                }}
+                                type="number"
+                                min={0}
+                                step={1}
+                                value={val === 0 ? '' : val}
+                                placeholder="0"
+                                aria-label={`${label} ${pubLabel(pub)} supplied`}
+                                onFocus={(e) => e.target.select()}
+                                onKeyDown={(e) => handleCellKeyDown(e, supRowIdx, cIdx)}
+                                onChange={(e) =>
+                                  setSupplyQty(
+                                    selectedDate,
+                                    party.id,
+                                    pub.id,
+                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
+                                  )
+                                }
+                                className="tabular-nums no-print w-full min-w-[58px] rounded-md border border-transparent bg-transparent px-1.5 py-1.5 text-right text-base font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                              />
+                              <span className="print-only tabular-nums text-xs">
+                                {val > 0 ? formatQty(val) : ''}
+                              </span>
+                            </td>
+                          );
+                        })}
+
+                        <td className="tabular-nums bg-[var(--bg-subtle)] px-3 py-1.5 text-right font-bold text-[var(--ink-primary)]">
+                          {formatQty(partySupplied)}
+                        </td>
+                      </tr>
+
+                      {/* Return Row (directly below Supplied; clamped <= Supplied) */}
+                      <tr className="border-t border-dashed border-[var(--border-ledger)] bg-[#f8fafc] hover:bg-[var(--accent-due-soft)]/30">
+                        <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-xs font-semibold uppercase tracking-wide text-[var(--accent-due)]">
+                          {STRINGS.supply.returnRow}
+                        </td>
+
+                        {pubs.map((pub, cIdx) => {
+                          const key = `ret::${party.id}::${pub.id}`;
+                          const supVal = supplyMap.get(`${party.id}::${pub.id}`) ?? 0;
+                          const retVal = returnMap.get(`${party.id}::${pub.id}`) ?? 0;
+                          return (
+                            <td
+                              key={pub.id}
+                              className="border-r border-[var(--border-ledger)] p-1 text-center"
+                            >
+                              <input
+                                ref={(el) => {
+                                  cellRefs.current.set(key, el);
+                                }}
+                                type="number"
+                                min={0}
+                                max={supVal}
+                                step={1}
+                                disabled={supVal === 0 && retVal === 0}
+                                value={retVal === 0 ? '' : retVal}
+                                placeholder="·"
+                                aria-label={`${label} ${pubLabel(pub)} return`}
+                                onFocus={(e) => e.target.select()}
+                                onKeyDown={(e) => handleCellKeyDown(e, retRowIdx, cIdx)}
+                                onChange={(e) =>
+                                  setReturnQty(
+                                    selectedDate,
+                                    party.id,
+                                    pub.id,
+                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
+                                  )
+                                }
+                                className="tabular-nums no-print w-full min-w-[58px] rounded-md border border-transparent bg-transparent px-1.5 py-1 text-right text-sm font-semibold text-[var(--accent-due)] focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                              />
+                              <span className="print-only tabular-nums text-xs text-[var(--accent-due)]">
+                                {retVal > 0 ? formatQty(retVal) : ''}
+                              </span>
+                            </td>
+                          );
+                        })}
+
+                        <td className="tabular-nums bg-[#f1f5f9] px-3 py-1 text-right text-sm font-bold text-[var(--accent-due)]">
+                          {partyReturns > 0 ? `−${formatQty(partyReturns)}` : '0'}
+                        </td>
+                      </tr>
+                    </React.Fragment>
                   );
                 })}
-                <th className="min-w-[76px] bg-[#ebe4d7] px-3 py-3 text-right">
-                  {STRINGS.supply.rowTotal[language]}
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-ledger)]">
-              {parties.length === 0 && (
-                <tr>
-                  <td colSpan={pubs.length + 2} className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
-                    <p>{pickText(language, 'இன்னும் முகவர்கள் சேர்க்கப்படவில்லை.', 'No parties or lines added yet.')}</p>
-                    <Button size="sm" variant="secondary" className="mt-3" onClick={() => setActiveScreen('masters')}>
-                      {pickText(language, 'முகவர் சேர்க்க', 'Add Parties in Masters')}
-                    </Button>
+              </tbody>
+
+              {/* Sticky Totals Footer */}
+              <tfoot className="sticky bottom-0 z-20 border-t-2 border-[var(--border-strong)] text-sm font-bold">
+                <tr className="bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                  <td
+                    colSpan={2}
+                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--accent-soft)] px-3 py-2"
+                  >
+                    Supplied Total
+                  </td>
+                  {pubs.map((pub) => (
+                    <td
+                      key={pub.id}
+                      className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-right"
+                    >
+                      {formatQty(stockByPub.get(pub.id)?.suppliedQty ?? 0)}
+                    </td>
+                  ))}
+                  <td className="tabular-nums px-3 py-2 text-right">
+                    {formatQty(stock.totalSuppliedQty)}
                   </td>
                 </tr>
-              )}
-              {parties.map((party, rIdx) => {
-                const rowSum = pubs.reduce(
-                  (acc, pub) => acc + (supplyMap.get(`${party.id}::${pub.id}`) ?? 0),
-                  0
-                );
-                return (
-                  <tr
-                    key={party.id}
-                    className={
-                      party.isHome
-                        ? 'bg-[#f6f1e6] hover:bg-[#efe8d9]'
-                        : 'bg-white hover:bg-[var(--bg-paper)]'
-                    }
+                <tr className="border-t border-[var(--border-ledger)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]">
+                  <td
+                    colSpan={2}
+                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--accent-due-soft)] px-3 py-1.5"
                   >
-                    <td
-                      className={`sticky left-0 z-10 border-r border-[var(--border-ledger)] px-3 py-2 font-semibold ${
-                        party.isHome ? 'bg-[#f6f1e6]' : 'bg-white'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        {party.isHome && <Home className="h-3.5 w-3.5 shrink-0 text-[var(--accent-ochre)]" />}
-                        <span className="truncate text-[var(--ink-primary)]">
-                          {partyLabel(party, language)}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-normal text-[var(--ink-muted)]">
-                        {party.isHome && (
-                          <Badge tone="ochre">{STRINGS.supply.homeTag[language]}</Badge>
-                        )}
-                        {party.area && <span>{party.area}</span>}
-                      </div>
-                    </td>
-
-                    {pubs.map((pub, cIdx) => {
-                      const key = `${party.id}::${pub.id}`;
-                      const val = supplyMap.get(key) ?? 0;
-                      return (
-                        <td
-                          key={pub.id}
-                          className="border-r border-[var(--border-ledger)] p-1 text-center"
-                        >
-                          <input
-                            ref={(el) => {
-                              cellRefs.current.set(key, el);
-                            }}
-                            type="number"
-                            min={0}
-                            step={1}
-                            disabled={isDateLocked}
-                            value={val === 0 ? '' : val}
-                            placeholder="·"
-                            aria-label={`${party.nameEn} ${pub.nameEn}`}
-                            onFocus={(e) => e.target.select()}
-                            onKeyDown={(e) => handleCellKeyDown(e, rIdx, cIdx)}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setSupplyQty(
-                                selectedDate,
-                                party.id,
-                                pub.id,
-                                raw === '' ? 0 : parseInt(raw, 10) || 0
-                              );
-                            }}
-                            className={`tabular-nums no-print w-full min-w-[58px] rounded-md border border-transparent bg-transparent px-1.5 py-2 text-center text-base font-semibold transition focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:cursor-not-allowed ${
-                              val > 0 ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'
-                            }`}
-                          />
-                          <span className="print-only tabular-nums text-xs">
-                            {val > 0 ? formatQty(val) : ''}
-                          </span>
-                        </td>
-                      );
-                    })}
-
-                    <td className="tabular-nums bg-[#f4efe6] px-3 py-2 text-right font-bold text-[var(--accent-primary)]">
-                      {formatQty(rowSum)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-
-            {/* Live Reconciliation Footer */}
-            <tfoot className="border-t-2 border-[var(--border-strong)] text-xs font-bold sm:text-sm">
-              <tr className="bg-[#e8f1ee] text-[var(--accent-primary)]">
-                <td className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-[#e8f1ee] px-3 py-2.5">
-                  {STRINGS.supply.suppliedRow[language]}
-                </td>
-                {pubs.map((pub) => (
-                  <td key={pub.id} className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2.5 text-center">
-                    {formatQty(stockByPub.get(pub.id)?.suppliedQty ?? 0)}
+                    Return Total
                   </td>
-                ))}
-                <td className="tabular-nums px-3 py-2.5 text-right">
-                  {formatQty(stock.totalSuppliedQty)}
-                </td>
-              </tr>
-              <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                <td className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-2">
-                  {STRINGS.supply.receivedRow[language]}
-                </td>
-                {pubs.map((pub) => {
-                  const recQty = stockByPub.get(pub.id)?.receivedQty ?? 0;
-                  return (
-                    <td key={pub.id} className="tabular-nums border-r border-[var(--border-ledger)] p-1 text-center">
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
-                        disabled={isDateLocked}
-                        value={recQty === 0 ? '' : recQty}
-                        placeholder="0"
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setPurchaseQty(
-                            selectedDate,
-                            pub.id,
-                            raw === '' ? 0 : parseInt(raw, 10) || 0
-                          );
-                        }}
-                        className="tabular-nums no-print w-full min-w-[52px] rounded border border-transparent bg-white/70 px-1 py-1 text-center text-xs font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] disabled:bg-transparent"
-                      />
-                      <span className="print-only tabular-nums">{formatQty(recQty)}</span>
-                    </td>
-                  );
-                })}
-                <td className="tabular-nums px-3 py-2 text-right">
-                  {formatQty(stock.totalReceivedQty)}
-                </td>
-              </tr>
-              <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-paper)] text-[var(--ink-primary)]">
-                <td className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-[var(--bg-paper)] px-3 py-2.5">
-                  {STRINGS.supply.balanceRow[language]}
-                </td>
-                {pubs.map((pub) => {
-                  const bal = stockByPub.get(pub.id)?.balanceQty ?? 0;
-                  return (
+                  {pubs.map((pub) => (
                     <td
                       key={pub.id}
-                      className={`tabular-nums border-r border-[var(--border-ledger)] px-2 py-2.5 text-center ${
-                        bal < 0 ? 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger)]' : ''
-                      }`}
+                      className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-1.5 text-right"
                     >
-                      {formatQty(bal)}
+                      {formatQty(stockByPub.get(pub.id)?.returnsQty ?? 0)}
                     </td>
-                  );
-                })}
-                <td
-                  className={`tabular-nums px-3 py-2.5 text-right ${
-                    stock.totalBalanceQty < 0 ? 'text-[var(--accent-danger)]' : 'text-[var(--accent-primary)]'
-                  }`}
-                >
-                  {formatQty(stock.totalBalanceQty)}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+                  ))}
+                  <td className="tabular-nums px-3 py-1.5 text-right">
+                    {formatQty(stock.totalReturnsQty)}
+                  </td>
+                </tr>
+                <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                  <td
+                    colSpan={2}
+                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-2"
+                  >
+                    Net Supplied / Balance
+                  </td>
+                  {pubs.map((pub) => {
+                    const row = stockByPub.get(pub.id);
+                    const net = (row?.suppliedQty ?? 0) - (row?.returnsQty ?? 0);
+                    return (
+                      <td
+                        key={pub.id}
+                        className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-right"
+                      >
+                        {formatQty(net)}
+                      </td>
+                    );
+                  })}
+                  <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">
+                    {formatQty(stock.totalSuppliedQty - stock.totalReturnsQty)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </Card>
     </div>
   );

@@ -1,11 +1,11 @@
 {
-  "name": "நாளிதழ் முகமை கணக்கு | Newspaper Agency Ledger",
-  "short_name": "முகமை கணக்கு",
-  "description": "Offline Tamil Nadu Newspaper Agency Billing & Inventory Software",
+  "name": "Newspaper Ledger",
+  "short_name": "Ledger",
+  "description": "Offline Newspaper Agency Billing and Inventory",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#faf7f2",
-  "theme_color": "#0e4d45",
+  "background_color": "#f6f8fb",
+  "theme_color": "#1e3a8a",
   "icons": [
     {
       "src": "/icon.svg",

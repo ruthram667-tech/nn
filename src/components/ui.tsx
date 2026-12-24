@@ -1,6 +1,5 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Info, Lock } from 'lucide-react';
-import { pickText } from '../i18n/strings';
+import { AlertTriangle, CheckCircle2, Info, RotateCcw } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 
 export const PageHeader: React.FC<{
@@ -8,14 +7,10 @@ export const PageHeader: React.FC<{
   subtitle?: string;
   actions?: React.ReactNode;
 }> = ({ title, subtitle, actions }) => (
-  <div className="no-print mb-5 flex flex-col gap-3 border-b border-[var(--border-ledger)] pb-4 sm:flex-row sm:items-center sm:justify-between">
+  <div className="no-print mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
     <div>
-      <h1 className="text-xl font-bold tracking-tight text-[var(--ink-primary)] sm:text-2xl">
-        {title}
-      </h1>
-      {subtitle && (
-        <p className="mt-1 text-sm text-[var(--ink-secondary)]">{subtitle}</p>
-      )}
+      <h1 className="text-2xl font-bold tracking-tight text-[var(--ink-primary)]">{title}</h1>
+      {subtitle && <p className="mt-1 text-base text-[var(--ink-secondary)]">{subtitle}</p>}
     </div>
     {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
   </div>
@@ -26,7 +21,7 @@ export const Card: React.FC<{
   className?: string;
 }> = ({ children, className = '' }) => (
   <div
-    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(23,32,38,0.04)] ${className}`}
+    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
   >
     {children}
   </div>
@@ -36,62 +31,52 @@ export const StatCard: React.FC<{
   label: string;
   value: string;
   hint?: string;
-  tone?: 'default' | 'primary' | 'ochre' | 'danger' | 'success';
+  tone?: 'default' | 'primary' | 'in' | 'due';
   icon?: React.ReactNode;
-  onClick?: () => void;
-}> = ({ label, value, hint, tone = 'default', icon, onClick }) => {
-  const toneClass = {
+}> = ({ label, value, hint, tone = 'default', icon }) => {
+  const valueColor = {
     default: 'text-[var(--ink-primary)]',
     primary: 'text-[var(--accent-primary)]',
-    ochre: 'text-[var(--accent-ochre)]',
-    danger: 'text-[var(--accent-danger)]',
-    success: 'text-[var(--accent-success)]',
+    in: 'text-[var(--accent-in)]',
+    due: 'text-[var(--accent-due)]',
   }[tone];
 
   const iconBg = {
     default: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
     primary: 'bg-[var(--accent-soft)] text-[var(--accent-primary)]',
-    ochre: 'bg-[var(--accent-ochre-soft)] text-[var(--accent-ochre)]',
-    danger: 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger)]',
-    success: 'bg-[var(--accent-success-soft)] text-[var(--accent-success)]',
+    in: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)]',
+    due: 'bg-[var(--accent-due-soft)] text-[var(--accent-due)]',
   }[tone];
 
-  const Wrapper = onClick ? 'button' : 'div';
   return (
-    <Wrapper
-      type={onClick ? 'button' : undefined}
-      onClick={onClick}
-      className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-4 text-left shadow-[0_1px_2px_rgba(23,32,38,0.04)] transition ${
-        onClick ? 'cursor-pointer hover:border-[var(--accent-primary)] hover:shadow-sm' : ''
-      }`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-xs font-semibold text-[var(--ink-secondary)]">{label}</span>
-        {icon && <span className={`rounded-lg p-1.5 ${iconBg}`}>{icon}</span>}
+    <div className="rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="flex items-start justify-between gap-3">
+        <span className="text-sm font-semibold text-[var(--ink-secondary)]">{label}</span>
+        {icon && <span className={`rounded-lg p-2 ${iconBg}`}>{icon}</span>}
       </div>
-      <div className={`tabular-nums mt-2 text-2xl font-bold leading-tight ${toneClass}`}>
+      <div className={`tabular-nums mt-3 text-right text-3xl font-bold leading-none ${valueColor}`}>
         {value}
       </div>
-      {hint && <div className="mt-1 text-xs text-[var(--ink-muted)]">{hint}</div>}
-    </Wrapper>
+      {hint && <div className="mt-2 text-right text-xs text-[var(--ink-muted)]">{hint}</div>}
+    </div>
   );
 };
 
 export const Badge: React.FC<{
   children: React.ReactNode;
-  tone?: 'neutral' | 'primary' | 'ochre' | 'danger' | 'success';
+  tone?: 'neutral' | 'primary' | 'in' | 'due' | 'amber';
   className?: string;
 }> = ({ children, tone = 'neutral', className = '' }) => {
   const cls = {
     neutral: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)] border-[var(--border-ledger)]',
-    primary: 'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-[#bfd8d1]',
-    ochre: 'bg-[var(--accent-ochre-soft)] text-[var(--accent-ochre)] border-[#edd29b]',
-    danger: 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger)] border-[#f3c4c0]',
-    success: 'bg-[var(--accent-success-soft)] text-[var(--accent-success)] border-[#bddcc7]',
+    primary: 'bg-[var(--accent-soft)] text-[var(--accent-primary)] border-[var(--accent-border)]',
+    in: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)] border-[var(--accent-in-border)]',
+    due: 'bg-[var(--accent-due-soft)] text-[var(--accent-due)] border-[var(--accent-due-border)]',
+    amber: 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)] border-[var(--accent-amber-border)]',
   }[tone];
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold leading-none ${cls} ${className}`}
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold leading-none ${cls} ${className}`}
     >
       {children}
     </span>
@@ -100,7 +85,7 @@ export const Badge: React.FC<{
 
 export const Button: React.FC<
   React.ButtonHTMLAttributes<HTMLButtonElement> & {
-    variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'ochre';
+    variant?: 'primary' | 'secondary' | 'danger' | 'ghost' | 'in';
     size?: 'sm' | 'md' | 'lg';
   }
 > = ({ variant = 'secondary', size = 'md', className = '', type = 'button', ...rest }) => {
@@ -110,16 +95,15 @@ export const Button: React.FC<
     secondary:
       'bg-[var(--bg-surface)] text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-50',
     danger:
-      'bg-[var(--accent-danger)] text-white border border-transparent hover:bg-[#911c13] disabled:opacity-50',
-    ochre:
-      'bg-[var(--accent-ochre-soft)] text-[var(--accent-ochre)] border border-[#e6c47f] hover:bg-[#fae9c8] disabled:opacity-50',
+      'bg-[var(--accent-due)] text-white border border-transparent hover:bg-[#991b1b] disabled:opacity-50',
+    in: 'bg-[var(--accent-in)] text-white border border-transparent hover:bg-[#166534] disabled:opacity-50',
     ghost:
       'bg-transparent text-[var(--ink-secondary)] border border-transparent hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50',
   }[variant];
 
   const sizes = {
-    sm: 'px-2.5 py-1.5 text-xs gap-1.5',
-    md: 'px-3.5 py-2 text-sm gap-2',
+    sm: 'px-2.5 py-1.5 text-sm gap-1.5',
+    md: 'px-4 py-2 text-base gap-2',
     lg: 'px-5 py-2.5 text-base gap-2',
   }[size];
 
@@ -132,76 +116,66 @@ export const Button: React.FC<
   );
 };
 
-export const DayLockBanner: React.FC = () => {
-  const { isDateLocked, selectedDate, unlockedDates, relockDate, requestUnlockModal, language } = useApp();
-  const isUnlockedPast = unlockedDates.includes(selectedDate);
-  if (!isDateLocked && !isUnlockedPast) return null;
-
-  if (isDateLocked) {
-    return (
-      <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#edd29b] bg-[var(--accent-ochre-soft)] px-4 py-2.5 text-sm">
-        <div className="flex items-center gap-2 font-medium text-[#7e4a05]">
-          <Lock className="h-4 w-4 shrink-0" />
-          <span>
-            {pickText(
-              language,
-              `${selectedDate} பழைய நாள் பூட்டப்பட்டுள்ளது. பார்வையிடலாம்; திருத்த PIN தேவை.`,
-              `${selectedDate} is a locked past day. Read-only until unlocked with PIN.`
-            )}
-          </span>
-        </div>
-        <Button size="sm" variant="ochre" onClick={() => requestUnlockModal('date')}>
-          <Lock className="h-3.5 w-3.5" />
-          {pickText(language, 'PIN போட்டு திறக்க', 'Unlock with PIN')}
-        </Button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#bddcc7] bg-[var(--accent-success-soft)] px-4 py-2 text-sm">
-      <div className="flex items-center gap-2 font-medium text-[var(--accent-success)]">
-        <CheckCircle2 className="h-4 w-4 shrink-0" />
-        <span>
-          {pickText(
-            language,
-            `${selectedDate} திருத்தத்திற்கு திறக்கப்பட்டுள்ளது. முடித்ததும் பூட்டவும்.`,
-            `${selectedDate} is unlocked for editing. Re-lock when done.`
-          )}
-        </span>
-      </div>
-      <Button size="sm" variant="secondary" onClick={() => relockDate(selectedDate)}>
-        <Lock className="h-3.5 w-3.5" />
-        {pickText(language, 'மீண்டும் பூட்டு', 'Re-lock Day')}
+export const EmptyState: React.FC<{
+  title: string;
+  description?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}> = ({ title, description, actionLabel, onAction }) => (
+  <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+    <div className="text-base font-semibold text-[var(--ink-primary)]">{title}</div>
+    {description && (
+      <p className="mt-1 max-w-md text-sm text-[var(--ink-muted)]">{description}</p>
+    )}
+    {actionLabel && onAction && (
+      <Button variant="primary" size="md" className="mt-4" onClick={onAction}>
+        {actionLabel}
       </Button>
-    </div>
-  );
-};
+    )}
+  </div>
+);
 
 export const ToastStack: React.FC = () => {
   const { toasts, dismissToast } = useApp();
   if (toasts.length === 0) return null;
   return (
-    <div className="no-print fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2">
+    <div className="no-print fixed bottom-20 right-4 z-50 flex max-w-sm flex-col gap-2 lg:bottom-5">
       {toasts.map((t) => {
         const style = {
-          success: 'bg-[#0e4d45] text-white border-[#0a3b35]',
-          warning: 'bg-[#925708] text-white border-[#784705]',
-          danger: 'bg-[#b42318] text-white border-[#911c13]',
-          info: 'bg-[#1e293b] text-white border-[#0f172a]',
+          success: 'bg-[#15803d] text-white border-[#166534]',
+          warning: 'bg-[#a16207] text-white border-[#854d0e]',
+          danger: 'bg-[#b91c1c] text-white border-[#991b1b]',
+          info: 'bg-[#1e3a8a] text-white border-[#172e6e]',
         }[t.tone];
         const Icon =
           t.tone === 'success' ? CheckCircle2 : t.tone === 'info' ? Info : AlertTriangle;
         return (
-          <button
+          <div
             key={t.id}
-            type="button"
-            onClick={() => dismissToast(t.id)}
-            className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-4 py-2.5 text-left text-sm font-medium shadow-lg ${style}`}
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${style}`}
           >
-            <Icon className="h-4 w-4 shrink-0" />
-            <span>{t.text}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => dismissToast(t.id)}
+              className="flex cursor-pointer items-center gap-2 text-left"
+            >
+              <Icon className="h-4 w-4 shrink-0" />
+              <span>{t.text}</span>
+            </button>
+            {t.onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  t.onUndo?.();
+                  dismissToast(t.id);
+                }}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/30"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Undo
+              </button>
+            )}
+          </div>
         );
       })}
     </div>

@@ -1,45 +1,44 @@
 @import "tailwindcss";
 
 :root {
-  --bg-paper: #faf7f2;
+  --bg-app: #f6f8fb;
   --bg-surface: #ffffff;
-  --bg-subtle: #f2ede4;
-  --border-ledger: #ded6c8;
-  --border-strong: #c7bba7;
-  --ink-primary: #172026;
-  --ink-secondary: #4a5560;
-  --ink-muted: #69747e;
-  --accent-primary: #0e4d45;
-  --accent-primary-hover: #0a3b35;
-  --accent-soft: #e3f0ec;
-  --accent-ochre: #b46d0c;
-  --accent-ochre-soft: #fdf3e1;
-  --accent-danger: #b42318;
-  --accent-danger-soft: #fef0ef;
-  --accent-success: #166534;
-  --accent-success-soft: #eaf6ee;
-  --font-sans: "Noto Sans Tamil", "Nirmala UI", system-ui, -apple-system, sans-serif;
+  --bg-subtle: #f1f5f9;
+  --border-ledger: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+  --accent-primary: #1e3a8a;
+  --accent-primary-hover: #172e6e;
+  --accent-soft: #eff6ff;
+  --accent-border: #bfdbfe;
+  --accent-in: #15803d;
+  --accent-in-soft: #f0fdf4;
+  --accent-in-border: #bbf7d0;
+  --accent-due: #b91c1c;
+  --accent-due-soft: #fef2f2;
+  --accent-due-border: #fecaca;
+  --accent-amber: #a16207;
+  --accent-amber-soft: #fefce8;
+  --accent-amber-border: #fde68a;
+  /* English UI first, Tamil font bundled offline as fallback for user-typed Tamil names */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Tamil", "Nirmala UI", sans-serif;
 }
 
 html {
   font-family: var(--font-sans);
-  background-color: var(--bg-paper);
+  background-color: var(--bg-app);
   color: var(--ink-primary);
-  font-size: 15px;
+  font-size: 16px;
   -webkit-font-smoothing: antialiased;
-}
-
-html[data-scale="large"] {
-  font-size: 16.5px;
-}
-
-html[data-scale="xlarge"] {
-  font-size: 18px;
 }
 
 body {
   margin: 0;
-  background-color: var(--bg-paper);
+  font-size: 16px;
+  line-height: 1.5;
+  background-color: var(--bg-app);
   color: var(--ink-primary);
 }
 
@@ -47,7 +46,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp ledger scrollbar */
+/* Subtle clean scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -63,7 +62,7 @@ body {
   background: var(--ink-muted);
 }
 
-/* Numeric input cleanup for clean spreadsheet entry */
+/* Clean spreadsheet numeric inputs */
 input[type="number"]::-webkit-outer-spin-button,
 input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
@@ -73,25 +72,26 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
-/* Keyboard focus ring for non-technical keyboard-only users */
+/* Clear keyboard focus ring */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 a:focus-visible {
-  outline: 2.5px solid var(--accent-primary);
+  outline: 2px solid var(--accent-primary);
   outline-offset: 1px;
 }
 
-/* Print modes: A4 default & 80mm thermal receipt */
+/* Safe area padding for mobile bottom tabs */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Print styles: A4 default & 80mm thermal receipt */
 @media print {
   @page {
     size: A4 portrait;
     margin: 10mm;
-  }
-
-  body.print-a4-landscape {
-    /* Page size overridden by injected dynamic @page style when needed */
   }
 
   body {
@@ -149,14 +149,14 @@ a:focus-visible {
   display: none;
 }
 
-/* Thermal preview on screen */
+/* On-screen 80mm thermal preview */
 .thermal-preview-box {
-  width: 302px; /* ~80mm at 96dpi */
+  width: 302px;
   margin: 0 auto;
   background: #ffffff;
-  border: 1px dashed #9ca3af;
-  box-shadow: 0 6px 24px rgba(23, 32, 38, 0.08);
+  border: 1px dashed #94a3b8;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
   padding: 14px 12px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.45;
 }

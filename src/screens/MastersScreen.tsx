@@ -8,15 +8,14 @@ import {
   rupeesToPaise,
 } from '../domain/money';
 import type { Party, Publication, WeekdayIndex } from '../domain/types';
-import { STRINGS, pickText, pubLabel, weekdayLabel } from '../i18n/strings';
+import { STRINGS, partyLabel, pubLabel, weekdayLabel } from '../i18n/strings';
 import { getTodayISO } from '../db/storage';
 import { useApp } from '../state/AppContext';
-import { Badge, Button, Card, PageHeader } from '../components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
 
 export const MastersScreen: React.FC = () => {
   const {
     db,
-    language,
     upsertPublication,
     deletePublication,
     upsertRateRule,
@@ -25,17 +24,17 @@ export const MastersScreen: React.FC = () => {
     deleteParty,
     notify,
   } = useApp();
+
   const [tab, setTab] = useState<'publications' | 'rates' | 'parties'>('publications');
 
   // Publication form state
   const [editingPubId, setEditingPubId] = useState<string | null>(null);
-  const [pubTa, setPubTa] = useState('');
-  const [pubEn, setPubEn] = useState('');
+  const [pubName, setPubName] = useState('');
   const [pubShort, setPubShort] = useState('');
 
   // Rate rule form state
   const [editingRateId, setEditingRateId] = useState<string | null>(null);
-  const [ratePubId, setRatePubId] = useState(db.publications[0]?.id ?? 'dinakaran');
+  const [ratePubId, setRatePubId] = useState(db.publications[0]?.id ?? '');
   const [rateEffective, setRateEffective] = useState(() => getTodayISO());
   const [rateWeekday, setRateWeekday] = useState<string>('all');
   const [rateRupees, setRateRupees] = useState('8');
@@ -43,26 +42,22 @@ export const MastersScreen: React.FC = () => {
 
   // Party form state
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
-  const [pTa, setPTa] = useState('');
-  const [pEn, setPEn] = useState('');
+  const [pName, setPName] = useState('');
   const [pPhone, setPPhone] = useState('');
   const [pArea, setPArea] = useState('');
-  const [pComm, setPComm] = useState('10');
+  const [pComm, setPComm] = useState('0');
   const [pOpening, setPOpening] = useState('0');
-  const [pIsHome, setPIsHome] = useState(false);
   const [pIsHouse, setPIsHouse] = useState(false);
   const [pDefaults, setPDefaults] = useState<Record<string, number>>({});
   const [pPubComm, setPPubComm] = useState<Record<string, number>>({});
 
   const resetPartyForm = () => {
     setEditingPartyId(null);
-    setPTa('');
-    setPEn('');
+    setPName('');
     setPPhone('');
     setPArea('');
-    setPComm('10');
+    setPComm('0');
     setPOpening('0');
-    setPIsHome(false);
     setPIsHouse(false);
     setPDefaults({});
     setPPubComm({});
@@ -70,45 +65,38 @@ export const MastersScreen: React.FC = () => {
 
   const loadPartyIntoForm = (party: Party) => {
     setEditingPartyId(party.id);
-    setPTa(party.nameTa);
-    setPEn(party.nameEn);
+    setPName(partyLabel(party));
     setPPhone(party.phone);
     setPArea(party.area);
     setPComm(bpsToPercentLabel(party.commissionBps));
     setPOpening(paiseToRupeesInput(party.openingBalancePaise));
-    setPIsHome(party.isHome);
     setPIsHouse(party.isIndividualHouse);
     setPDefaults({ ...party.defaultQty });
     setPPubComm({ ...party.publicationCommissionBps });
   };
 
-  const handleAddPub = (e: React.FormEvent) => {
+  const handleSavePub = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pubTa.trim() && !pubEn.trim()) return;
+    const name = pubName.trim();
+    if (!name) return;
     const existing = editingPubId ? db.publications.find((p) => p.id === editingPubId) : undefined;
     const pub: Publication = {
       id: editingPubId ?? `pub-${Date.now()}`,
-      nameTa: pubTa.trim() || pubEn.trim(),
-      nameEn: pubEn.trim() || pubTa.trim(),
-      shortName: pubShort.trim() || (pubEn || pubTa).slice(0, 4),
+      nameTa: name,
+      nameEn: name,
+      shortName: pubShort.trim() || name.slice(0, 4).toUpperCase(),
       sortOrder: existing?.sortOrder ?? db.publications.length + 1,
       active: existing?.active ?? true,
-      rateConfirmed: existing?.rateConfirmed ?? false,
+      rateConfirmed: true,
     };
     upsertPublication(pub);
     setEditingPubId(null);
-    setPubTa('');
-    setPubEn('');
+    setPubName('');
     setPubShort('');
-    notify(
-      editingPubId
-        ? pickText(language, 'நாளிதழ் புதுப்பிக்கப்பட்டது', 'Publication updated')
-        : pickText(language, 'நாளிதழ் சேர்க்கப்பட்டது', 'Publication added'),
-      'success'
-    );
+    notify(editingPubId ? 'Newspaper updated' : 'Newspaper added', 'success');
   };
 
-  const handleAddRate = (e: React.FormEvent) => {
+  const handleSaveRate = (e: React.FormEvent) => {
     e.preventDefault();
     const paise = rupeesToPaise(rateRupees);
     if (paise < 0 || !ratePubId) return;
@@ -123,20 +111,21 @@ export const MastersScreen: React.FC = () => {
     });
     setEditingRateId(null);
     setRateLabel('');
-    notify(pickText(language, 'விலை சேமிக்கப்பட்டது & உறுதிப்படுத்தப்பட்டது', 'Rate saved & confirmed'), 'success');
+    notify('Rate saved', 'success');
   };
 
   const handleSaveParty = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pTa.trim() && !pEn.trim()) return;
+    const name = pName.trim();
+    if (!name) return;
     const existing = editingPartyId ? db.parties.find((p) => p.id === editingPartyId) : undefined;
     const party: Party = {
       id: editingPartyId ?? `party-${Date.now()}`,
-      nameTa: pTa.trim() || pEn.trim(),
-      nameEn: pEn.trim() || pTa.trim(),
+      nameTa: name,
+      nameEn: name,
       phone: pPhone.trim(),
       area: pArea.trim(),
-      isHome: pIsHome,
+      isHome: existing?.isHome ?? false,
       isIndividualHouse: pIsHouse,
       commissionBps: percentToBps(pComm),
       publicationCommissionBps: pPubComm,
@@ -145,17 +134,16 @@ export const MastersScreen: React.FC = () => {
       defaultQty: pDefaults,
       sortOrder: existing?.sortOrder ?? db.parties.length + 1,
       active: existing?.active ?? true,
-      isDemoSample: existing?.isDemoSample ?? false,
     };
     upsertParty(party);
     resetPartyForm();
-    notify(pickText(language, 'முகவர் விவரம் சேமிக்கப்பட்டது', 'Party saved'), 'success');
+    notify('Party saved', 'success');
   };
 
   return (
     <div>
       <PageHeader
-        title={STRINGS.masters.title[language]}
+        title={STRINGS.masters.title}
         actions={
           <div className="flex flex-wrap gap-1.5">
             <Button
@@ -163,24 +151,24 @@ export const MastersScreen: React.FC = () => {
               variant={tab === 'publications' ? 'primary' : 'secondary'}
               onClick={() => setTab('publications')}
             >
-              <BookOpen className="h-3.5 w-3.5" />
-              {STRINGS.masters.publicationsTab[language]}
+              <BookOpen className="h-4 w-4" />
+              {STRINGS.masters.publicationsTab}
             </Button>
             <Button
               size="sm"
               variant={tab === 'rates' ? 'primary' : 'secondary'}
               onClick={() => setTab('rates')}
             >
-              <IndianRupee className="h-3.5 w-3.5" />
-              {STRINGS.masters.ratesTab[language]}
+              <IndianRupee className="h-4 w-4" />
+              {STRINGS.masters.ratesTab}
             </Button>
             <Button
               size="sm"
               variant={tab === 'parties' ? 'primary' : 'secondary'}
               onClick={() => setTab('parties')}
             >
-              <Users className="h-3.5 w-3.5" />
-              {STRINGS.masters.partiesTab[language]}
+              <Users className="h-4 w-4" />
+              {STRINGS.masters.partiesTab}
             </Button>
           </div>
         }
@@ -189,63 +177,54 @@ export const MastersScreen: React.FC = () => {
       {tab === 'publications' && (
         <div className="space-y-4">
           <Card className="p-4">
-            <form onSubmit={handleAddPub} className="grid gap-3 sm:grid-cols-12">
+            <form onSubmit={handleSavePub} className="grid gap-3 sm:grid-cols-12">
               <input
                 type="text"
-                placeholder={pickText(language, 'நாளிதழ் பெயர் (தமிழ்)', 'Tamil Name')}
-                value={pubTa}
-                onChange={(e) => setPubTa(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-4"
+                placeholder="Newspaper name (English or Tamil)"
+                value={pubName}
+                onChange={(e) => setPubName(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base sm:col-span-6"
               />
               <input
                 type="text"
-                placeholder={pickText(language, 'English Name', 'English Name')}
-                value={pubEn}
-                onChange={(e) => setPubEn(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-4"
-              />
-              <input
-                type="text"
-                placeholder={pickText(language, 'சுருக்கப்பெயர்', 'Short')}
+                placeholder="Short code"
                 value={pubShort}
                 onChange={(e) => setPubShort(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base sm:col-span-3"
               />
-              <Button type="submit" variant="primary" className="sm:col-span-2">
-                <Plus className="h-4 w-4" />
-                {editingPubId ? STRINGS.save[language] : STRINGS.add[language]}
-              </Button>
-            </form>
-            {editingPubId && (
-              <div className="mt-2 flex justify-end">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setEditingPubId(null);
-                    setPubTa('');
-                    setPubEn('');
-                    setPubShort('');
-                  }}
-                >
-                  {STRINGS.cancel[language]}
+              <div className="flex gap-2 sm:col-span-3">
+                <Button type="submit" variant="primary" className="flex-1">
+                  <Plus className="h-4 w-4" />
+                  {editingPubId ? STRINGS.save : STRINGS.add}
                 </Button>
+                {editingPubId && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      setEditingPubId(null);
+                      setPubName('');
+                      setPubShort('');
+                    }}
+                  >
+                    {STRINGS.cancel}
+                  </Button>
+                )}
               </div>
-            )}
+            </form>
           </Card>
 
           <Card className="overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-[var(--bg-subtle)] text-xs font-bold text-[var(--ink-secondary)]">
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-subtle)] text-sm font-bold text-[var(--ink-secondary)]">
                 <tr>
-                  <th className="px-4 py-2.5 text-center w-12">#</th>
-                  <th className="px-4 py-2.5 text-left">{pickText(language, 'தமிழ் பெயர்', 'Tamil Name')}</th>
-                  <th className="px-4 py-2.5 text-left">English Name</th>
-                  <th className="px-4 py-2.5 text-center">{pickText(language, 'விலை நிலை', 'Rate Status')}</th>
-                  <th className="px-4 py-2.5 text-right">{STRINGS.actions[language]}</th>
+                  <th className="w-12 px-4 py-2.5 text-center">#</th>
+                  <th className="px-4 py-2.5 text-left">Newspaper</th>
+                  <th className="px-3 py-2.5 text-left">Code</th>
+                  <th className="px-4 py-2.5 text-right">{STRINGS.actions}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-ledger)]">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
                 {[...db.publications]
                   .sort((a, b) => a.sortOrder - b.sortOrder)
                   .map((pub) => (
@@ -253,15 +232,8 @@ export const MastersScreen: React.FC = () => {
                       <td className="tabular-nums px-4 py-2.5 text-center text-[var(--ink-muted)]">
                         {pub.sortOrder}
                       </td>
-                      <td className="px-4 py-2.5 font-semibold">{pub.nameTa}</td>
-                      <td className="px-4 py-2.5 text-[var(--ink-secondary)]">{pub.nameEn}</td>
-                      <td className="px-4 py-2.5 text-center">
-                        <Badge tone={pub.rateConfirmed ? 'success' : 'ochre'}>
-                          {pub.rateConfirmed
-                            ? STRINGS.verifiedBadge[language]
-                            : STRINGS.confirmBadge[language]}
-                        </Badge>
-                      </td>
+                      <td className="px-4 py-2.5 font-semibold">{pubLabel(pub)}</td>
+                      <td className="px-3 py-2.5 text-sm text-[var(--ink-secondary)]">{pub.shortName}</td>
                       <td className="px-4 py-2.5 text-right">
                         <div className="flex justify-end gap-1.5">
                           <Button
@@ -269,40 +241,31 @@ export const MastersScreen: React.FC = () => {
                             variant="secondary"
                             onClick={() => {
                               setEditingPubId(pub.id);
-                              setPubTa(pub.nameTa);
-                              setPubEn(pub.nameEn);
+                              setPubName(pubLabel(pub));
                               setPubShort(pub.shortName);
                             }}
                           >
                             <Pencil className="h-3.5 w-3.5" />
-                            {STRINGS.edit[language]}
+                            {STRINGS.edit}
                           </Button>
                           <Button
                             size="sm"
-                            variant={pub.active ? 'ghost' : 'ochre'}
+                            variant={pub.active ? 'ghost' : 'secondary'}
                             onClick={() => upsertPublication({ ...pub, active: !pub.active })}
                           >
-                            {pub.active ? STRINGS.active[language] : STRINGS.disabled[language]}
+                            {pub.active ? STRINGS.active : STRINGS.disabled}
                           </Button>
                           <Button
                             size="sm"
                             variant="ghost"
                             onClick={() => {
-                              if (
-                                window.confirm(
-                                  pickText(
-                                    language,
-                                    `"${pub.nameTa}" நாளிதழை நீக்கவா?`,
-                                    `Delete "${pub.nameEn}" and its related records?`
-                                  )
-                                )
-                              ) {
+                              if (window.confirm(`Delete "${pubLabel(pub)}" and its related entries?`)) {
                                 deletePublication(pub.id);
                               }
                             }}
-                            aria-label="Delete publication"
+                            aria-label="Delete newspaper"
                           >
-                            <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
+                            <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
                           </Button>
                         </div>
                       </td>
@@ -317,22 +280,18 @@ export const MastersScreen: React.FC = () => {
       {tab === 'rates' && (
         <div className="space-y-4">
           <Card className="p-4">
-            <div className="mb-3 text-sm font-bold text-[var(--ink-primary)]">
-              {pickText(
-                language,
-                'விலை சேர்க்க / மாற்ற (கிழமை அல்லது சிறப்பு பதிப்பு விலை உட்பட)',
-                'Add or Confirm Rate Rule (supports effective date & Sunday/weekday override)'
-              )}
+            <div className="mb-3 text-base font-bold text-[var(--ink-primary)]">
+              {editingRateId ? 'Edit Rate Rule' : 'Add Rate Rule (Effective Date & Weekday Override)'}
             </div>
-            <form onSubmit={handleAddRate} className="grid gap-3 sm:grid-cols-12">
+            <form onSubmit={handleSaveRate} className="grid gap-3 sm:grid-cols-12">
               <select
                 value={ratePubId}
                 onChange={(e) => setRatePubId(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
               >
                 {db.publications.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {pubLabel(p, language)}
+                    {pubLabel(p)}
                   </option>
                 ))}
               </select>
@@ -347,10 +306,10 @@ export const MastersScreen: React.FC = () => {
                 onChange={(e) => setRateWeekday(e.target.value)}
                 className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
               >
-                <option value="all">{pickText(language, 'எல்லா நாட்களும்', 'All Days')}</option>
+                <option value="all">All Days</option>
                 {([0, 1, 2, 3, 4, 5, 6] as WeekdayIndex[]).map((w) => (
                   <option key={w} value={String(w)}>
-                    {weekdayLabel(w, language)}
+                    {weekdayLabel(w)}
                   </option>
                 ))}
               </select>
@@ -360,59 +319,57 @@ export const MastersScreen: React.FC = () => {
                 step="0.01"
                 value={rateRupees}
                 onChange={(e) => setRateRupees(e.target.value)}
-                placeholder="₹"
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm font-bold sm:col-span-2"
+                placeholder="Rate ₹"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold sm:col-span-2"
               />
               <input
                 type="text"
                 value={rateLabel}
                 onChange={(e) => setRateLabel(e.target.value)}
-                placeholder={pickText(language, 'குறிப்பு', 'Note')}
+                placeholder="Label (optional)"
                 className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
               />
               <Button type="submit" variant="primary" className="sm:col-span-1">
-                {STRINGS.save[language]}
+                {STRINGS.save}
               </Button>
             </form>
           </Card>
 
           <Card className="overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-[var(--bg-subtle)] text-xs font-bold text-[var(--ink-secondary)]">
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-subtle)] text-sm font-bold text-[var(--ink-secondary)]">
                 <tr>
-                  <th className="px-4 py-2.5 text-left">{pickText(language, 'நாளிதழ்', 'Publication')}</th>
-                  <th className="px-3 py-2.5 text-left">{pickText(language, 'தொடக்க தேதி', 'Effective From')}</th>
-                  <th className="px-3 py-2.5 text-left">{pickText(language, 'கிழமை', 'Day')}</th>
-                  <th className="px-3 py-2.5 text-right">{STRINGS.rate[language]}</th>
-                  <th className="px-3 py-2.5 text-center">{pickText(language, 'நிலை', 'Status')}</th>
-                  <th className="w-12 px-2 py-2.5" />
+                  <th className="px-4 py-2.5 text-left">Newspaper</th>
+                  <th className="px-3 py-2.5 text-left">Effective From</th>
+                  <th className="px-3 py-2.5 text-left">Day</th>
+                  <th className="px-3 py-2.5 text-right">{STRINGS.rate}</th>
+                  <th className="w-24 px-2 py-2.5" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-ledger)]">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
                 {db.rateRules
                   .slice()
-                  .sort((a, b) => a.publicationId.localeCompare(b.publicationId) || b.effectiveFrom.localeCompare(a.effectiveFrom))
+                  .sort(
+                    (a, b) =>
+                      a.publicationId.localeCompare(b.publicationId) ||
+                      b.effectiveFrom.localeCompare(a.effectiveFrom)
+                  )
                   .map((rule) => {
                     const pub = db.publications.find((p) => p.id === rule.publicationId);
                     return (
                       <tr key={rule.id}>
-                        <td className="px-4 py-2 font-semibold">{pub ? pubLabel(pub, language) : rule.publicationId}</td>
+                        <td className="px-4 py-2 font-semibold">
+                          {pub ? pubLabel(pub) : rule.publicationId}
+                        </td>
                         <td className="tabular-nums px-3 py-2">{rule.effectiveFrom}</td>
-                        <td className="px-3 py-2">
-                          {rule.weekday === null
-                            ? pickText(language, 'அனைத்தும்', 'All Days')
-                            : weekdayLabel(rule.weekday, language)}
+                        <td className="px-3 py-2 text-sm">
+                          {rule.weekday === null ? 'All Days' : weekdayLabel(rule.weekday)}
                           {rule.label && (
                             <span className="ml-2 text-xs text-[var(--ink-muted)]">({rule.label})</span>
                           )}
                         </td>
                         <td className="tabular-nums px-3 py-2 text-right font-bold">
                           {formatINR(rule.ratePaise)}
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          <Badge tone={rule.isConfirmed ? 'success' : 'ochre'}>
-                            {rule.isConfirmed ? STRINGS.verifiedBadge[language] : STRINGS.confirmBadge[language]}
-                          </Badge>
                         </td>
                         <td className="px-2 py-2 text-center whitespace-nowrap">
                           <Button
@@ -428,10 +385,17 @@ export const MastersScreen: React.FC = () => {
                             }}
                             aria-label="Edit rate"
                           >
-                            <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                            <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
                           </Button>
-                          <Button size="sm" variant="ghost" onClick={() => deleteRateRule(rule.id)} aria-label="Delete rate">
-                            <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              if (window.confirm('Delete this rate rule?')) deleteRateRule(rule.id);
+                            }}
+                            aria-label="Delete rate"
+                          >
+                            <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
                           </Button>
                         </td>
                       </tr>
@@ -447,14 +411,12 @@ export const MastersScreen: React.FC = () => {
         <div className="space-y-4">
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
-              <div className="text-sm font-bold text-[var(--ink-primary)]">
-                {editingPartyId
-                  ? pickText(language, 'முகவர் விவரத்தை திருத்து', 'Edit Party')
-                  : pickText(language, 'புதிய முகவர் / வழி சேர்க்க', 'Add Party / Line')}
+              <div className="text-base font-bold text-[var(--ink-primary)]">
+                {editingPartyId ? 'Edit Party' : 'Add Party / Customer'}
               </div>
               {editingPartyId && (
                 <Button size="sm" variant="ghost" onClick={resetPartyForm}>
-                  {STRINGS.cancel[language]}
+                  {STRINGS.cancel}
                 </Button>
               )}
             </div>
@@ -463,89 +425,69 @@ export const MastersScreen: React.FC = () => {
               <div className="grid gap-3 sm:grid-cols-12">
                 <input
                   type="text"
-                  placeholder={pickText(language, 'பெயர் (தமிழ்)', 'Name (Tamil)')}
-                  value={pTa}
-                  onChange={(e) => setPTa(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-3"
+                  placeholder="Party name (English or Tamil)"
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
                 />
                 <input
                   type="text"
-                  placeholder="Name (English)"
-                  value={pEn}
-                  onChange={(e) => setPEn(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-3"
-                />
-                <input
-                  type="text"
-                  placeholder={pickText(language, 'தொலைபேசி', 'Phone')}
+                  placeholder="Phone"
                   value={pPhone}
                   onChange={(e) => setPPhone(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-2"
+                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
                 />
                 <input
                   type="text"
-                  placeholder={pickText(language, 'பகுதி / வழி', 'Area / Line')}
+                  placeholder="Area / Route"
                   value={pArea}
                   onChange={(e) => setPArea(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-2"
+                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
                 />
-                <div className="sm:col-span-1">
-                  <input
-                    type="number"
-                    min="0"
-                    max="100"
-                    step="0.25"
-                    title={pickText(language, 'கழிவு %', 'Commission %')}
-                    placeholder="%"
-                    value={pComm}
-                    onChange={(e) => setPComm(e.target.value)}
-                    className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm font-bold"
-                  />
-                </div>
-                <div className="sm:col-span-1">
-                  <input
-                    type="number"
-                    step="1"
-                    title={pickText(language, 'ஆரம்ப பாக்கி ₹', 'Opening Balance ₹')}
-                    placeholder="₹"
-                    value={pOpening}
-                    onChange={(e) => setPOpening(e.target.value)}
-                    className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm"
-                  />
-                </div>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.25"
+                  title="Commission %"
+                  placeholder="Comm %"
+                  value={pComm}
+                  onChange={(e) => setPComm(e.target.value)}
+                  className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base font-bold sm:col-span-2"
+                />
+                <input
+                  type="number"
+                  step="1"
+                  title="Opening Balance ₹"
+                  placeholder="Opening ₹"
+                  value={pOpening}
+                  onChange={(e) => setPOpening(e.target.value)}
+                  className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base sm:col-span-2"
+                />
               </div>
 
-              <div className="flex flex-wrap gap-4 text-xs font-medium">
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={pIsHome}
-                    onChange={(e) => setPIsHome(e.target.checked)}
-                    className="accent-[var(--accent-primary)]"
-                  />
-                  {pickText(language, 'வீட்டில் / சொந்த விநியோகம்', 'Home / Own distribution')}
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={pIsHouse}
-                    onChange={(e) => setPIsHouse(e.target.checked)}
-                    className="accent-[var(--accent-primary)]"
-                  />
-                  {pickText(language, 'தனி வீட்டு வாடிக்கையாளர்', 'Individual house customer')}
-                </label>
-              </div>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  checked={pIsHouse}
+                  onChange={(e) => setPIsHouse(e.target.checked)}
+                  className="h-4 w-4 accent-[var(--accent-primary)]"
+                />
+                Individual house customer
+              </label>
 
               <div>
-                <div className="mb-2 text-xs font-bold text-[var(--ink-secondary)]">
-                  {pickText(language, 'இயல்புநிலை தினசரி பிரதிகள் (Prefill Defaults)', 'Default Daily Quantities per Publication')}
-                  {db.settings.commissionScope === 'per_party_publication' &&
-                    pickText(language, ' & தனி கழிவு %', ' & Per-Pub Commission %')}
+                <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                  Default Daily Quantities
+                  {db.settings.commissionScope === 'per_party_publication' && ' & Per-Newspaper Comm %'}
                 </div>
                 <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-9">
                   {db.publications.map((pub) => (
-                    <div key={pub.id} className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-paper)] p-2">
-                      <div className="truncate text-[11px] font-semibold">{pubLabel(pub, language)}</div>
+                    <div
+                      key={pub.id}
+                      className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] p-2"
+                    >
+                      <div className="truncate text-xs font-semibold">{pubLabel(pub)}</div>
                       <input
                         type="number"
                         min="0"
@@ -557,7 +499,7 @@ export const MastersScreen: React.FC = () => {
                             [pub.id]: parseInt(e.target.value, 10) || 0,
                           }))
                         }
-                        className="tabular-nums mt-1 w-full rounded border border-[var(--border-strong)] bg-white px-1.5 py-1 text-center text-xs font-bold"
+                        className="tabular-nums mt-1 w-full rounded border border-[var(--border-strong)] bg-white px-1.5 py-1 text-right text-sm font-bold"
                       />
                       {db.settings.commissionScope === 'per_party_publication' && (
                         <input
@@ -580,7 +522,7 @@ export const MastersScreen: React.FC = () => {
                               return copy;
                             });
                           }}
-                          className="tabular-nums mt-1 w-full rounded border border-[#edd29b] bg-[var(--accent-ochre-soft)] px-1 py-0.5 text-center text-[10.5px]"
+                          className="tabular-nums mt-1 w-full rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1 py-0.5 text-right text-xs"
                         />
                       )}
                     </div>
@@ -590,86 +532,82 @@ export const MastersScreen: React.FC = () => {
 
               <div className="flex justify-end">
                 <Button type="submit" variant="primary">
-                  {editingPartyId ? STRINGS.save[language] : STRINGS.add[language]}
+                  {editingPartyId ? STRINGS.save : STRINGS.add}
                 </Button>
               </div>
             </form>
           </Card>
 
           <Card className="overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-[var(--bg-subtle)] text-xs font-bold text-[var(--ink-secondary)]">
-                  <tr>
-                    <th className="px-4 py-2.5 text-left">{STRINGS.supply.partyCol[language]}</th>
-                    <th className="px-3 py-2.5 text-left">{pickText(language, 'பகுதி / எண்', 'Area / Phone')}</th>
-                    <th className="px-3 py-2.5 text-right">{pickText(language, 'கழிவு %', 'Comm')}</th>
-                    <th className="px-3 py-2.5 text-right">{pickText(language, 'ஆரம்ப பாக்கி', 'Opening Bal')}</th>
-                    <th className="px-4 py-2.5 text-right">{STRINGS.actions[language]}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-ledger)]">
-                  {[...db.parties]
-                    .sort((a, b) => a.sortOrder - b.sortOrder)
-                    .map((party) => (
-                      <tr key={party.id}>
-                        <td className="px-4 py-2.5">
-                          <div className="flex items-center gap-1.5 font-semibold">
-                            <span>{language === 'ta' ? party.nameTa : party.nameEn}</span>
-                            {party.isHome && <Badge tone="ochre">{STRINGS.supply.homeTag[language]}</Badge>}
-                            {party.isDemoSample === false && (
-                              <Badge tone="success">{STRINGS.verifiedBadge[language]}</Badge>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
-                          {party.area || '—'} {party.phone && `• ${party.phone}`}
-                        </td>
-                        <td className="tabular-nums px-3 py-2.5 text-right font-semibold">
-                          {bpsToPercentLabel(party.commissionBps)}%
-                        </td>
-                        <td className="tabular-nums px-3 py-2.5 text-right">
-                          {formatINR(party.openingBalancePaise)}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="flex justify-end gap-1.5">
-                            <Button size="sm" variant="secondary" onClick={() => loadPartyIntoForm(party)}>
-                              {STRINGS.edit[language]}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant={party.active ? 'ghost' : 'ochre'}
-                              onClick={() => upsertParty({ ...party, active: !party.active })}
-                            >
-                              {party.active ? STRINGS.active[language] : STRINGS.disabled[language]}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => {
-                                if (
-                                  window.confirm(
-                                    pickText(
-                                      language,
-                                      `"${party.nameTa}" முகவரை நீக்கவா?`,
-                                      `Delete "${party.nameEn}" and related records?`
-                                    )
-                                  )
-                                ) {
-                                  deleteParty(party.id);
-                                }
-                              }}
-                              aria-label="Delete party"
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
+            {db.parties.length === 0 ? (
+              <EmptyState
+                title="No parties saved yet"
+                description="Add parties here or directly inside the Supply Sheet."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-base">
+                  <thead className="bg-[var(--bg-subtle)] text-sm font-bold text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left">Party</th>
+                      <th className="px-3 py-2.5 text-left">Area / Phone</th>
+                      <th className="px-3 py-2.5 text-right">Comm %</th>
+                      <th className="px-3 py-2.5 text-right">Opening Balance</th>
+                      <th className="px-4 py-2.5 text-right">{STRINGS.actions}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                    {[...db.parties]
+                      .sort((a, b) => a.sortOrder - b.sortOrder)
+                      .map((party) => (
+                        <tr key={party.id}>
+                          <td className="px-4 py-2.5">
+                            <div className="flex items-center gap-2 font-semibold">
+                              <span>{partyLabel(party)}</span>
+                              {party.isHome && <Badge tone="neutral">Home (archived)</Badge>}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-sm text-[var(--ink-secondary)]">
+                            {party.area || '—'} {party.phone && `• ${party.phone}`}
+                          </td>
+                          <td className="tabular-nums px-3 py-2.5 text-right font-semibold">
+                            {bpsToPercentLabel(party.commissionBps)}%
+                          </td>
+                          <td className="tabular-nums px-3 py-2.5 text-right">
+                            {formatINR(party.openingBalancePaise)}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <div className="flex justify-end gap-1.5">
+                              <Button size="sm" variant="secondary" onClick={() => loadPartyIntoForm(party)}>
+                                {STRINGS.edit}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant={party.active ? 'ghost' : 'secondary'}
+                                onClick={() => upsertParty({ ...party, active: !party.active })}
+                              >
+                                {party.active ? STRINGS.active : STRINGS.disabled}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => {
+                                  if (window.confirm(`Delete "${partyLabel(party)}" and its entries?`)) {
+                                    deleteParty(party.id);
+                                  }
+                                }}
+                                aria-label="Delete party"
+                              >
+                                <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         </div>
       )}

@@ -1,18 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Info, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { computeCashBookSummary, formatDateIN, getMonthEndISO } from '../domain/calculations';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type { CashBookEntry, CashBookHead } from '../domain/types';
-import { STRINGS, pickText } from '../i18n/strings';
+import { STRINGS, headLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
-import { Badge, Button, Card, DayLockBanner, PageHeader, StatCard } from '../components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui';
 
 export const CashBookScreen: React.FC = () => {
   const {
     db,
-    language,
     selectedDate,
-    isDateLocked,
     addCashEntry,
     updateCashEntry,
     deleteCashEntry,
@@ -20,7 +18,6 @@ export const CashBookScreen: React.FC = () => {
     deleteCashHead,
     updateSettings,
     notify,
-    setActiveScreen,
   } = useApp();
 
   const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
@@ -33,10 +30,9 @@ export const CashBookScreen: React.FC = () => {
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
 
-  const [showNewHead, setShowNewHead] = useState(false);
+  const [showManageHeads, setShowManageHeads] = useState(false);
   const [editingHeadId, setEditingHeadId] = useState<string | null>(null);
-  const [newHeadTa, setNewHeadTa] = useState('');
-  const [newHeadEn, setNewHeadEn] = useState('');
+  const [newHeadName, setNewHeadName] = useState('');
   const [newHeadCategory, setNewHeadCategory] = useState<CashBookHead['category']>('other');
 
   const headById = useMemo(
@@ -63,16 +59,15 @@ export const CashBookScreen: React.FC = () => {
     [filteredEntries, db.cashHeads, db.settings.cashBookOpeningBalancePaise]
   );
 
-  const handleAddEntry = (e: React.FormEvent) => {
+  const handleSubmitEntry = (e: React.FormEvent) => {
     e.preventDefault();
     const paise = rupeesToPaise(amount);
     if (paise <= 0 || !headId) {
-      notify(pickText(language, 'தலைப்பு மற்றும் சரியான தொகையை உள்ளிடவும்', 'Select head and valid amount'), 'warning');
+      notify('Select a head and enter a valid amount.', 'warning');
       return;
     }
-    const desc =
-      description.trim() ||
-      pickText(language, headById.get(headId)?.nameTa ?? '', headById.get(headId)?.nameEn ?? '');
+    const head = headById.get(headId);
+    const desc = description.trim() || (head ? headLabel(head) : '');
     if (editingEntryId) {
       const existing = db.cashEntries.find((c) => c.id === editingEntryId);
       if (
@@ -89,7 +84,7 @@ export const CashBookScreen: React.FC = () => {
         setEditingEntryId(null);
         setAmount('');
         setDescription('');
-        notify(pickText(language, 'ரொக்கப் பதிவு புதுப்பிக்கப்பட்டது', 'Cash entry updated'), 'success');
+        notify('Cash entry updated', 'success');
       }
       return;
     }
@@ -104,7 +99,7 @@ export const CashBookScreen: React.FC = () => {
     ) {
       setAmount('');
       setDescription('');
-      notify(pickText(language, 'ரொக்கப் பதிவு சேர்க்கப்பட்டது', 'Cash entry added'), 'success');
+      notify('Cash entry added', 'success');
     }
   };
 
@@ -117,100 +112,80 @@ export const CashBookScreen: React.FC = () => {
     setDescription(entry.description);
   };
 
-  const handleAddHead = (e: React.FormEvent) => {
+  const handleSaveHead = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newHeadTa.trim() && !newHeadEn.trim()) return;
+    const name = newHeadName.trim();
+    if (!name) return;
     const id = editingHeadId ?? `head-${Date.now()}`;
     upsertCashHead({
       id,
-      nameTa: newHeadTa.trim() || newHeadEn.trim(),
-      nameEn: newHeadEn.trim() || newHeadTa.trim(),
+      nameTa: name,
+      nameEn: name,
       category: newHeadCategory,
       defaultType: type,
       active: true,
     });
     setHeadId(id);
     setEditingHeadId(null);
-    setNewHeadTa('');
-    setNewHeadEn('');
-    notify(
-      editingHeadId
-        ? pickText(language, 'தலைப்பு புதுப்பிக்கப்பட்டது', 'Cash head updated')
-        : pickText(language, 'புதிய தலைப்பு சேர்க்கப்பட்டது', 'Added new cash head'),
-      'success'
-    );
+    setNewHeadName('');
+    notify(editingHeadId ? 'Head updated' : 'Head added', 'success');
   };
 
   return (
     <div>
-      <PageHeader
-        title={STRINGS.cashbook.title[language]}
-        subtitle={pickText(
-          language,
-          'வங்கி, கைக்கடன், நபர், இடம் போன்ற தலைப்புகளின் கீழ் தினசரி வரவு மற்றும் செலவு பதிவுகள்.',
-          'Dated income and expense ledger organized by heads (bank, hand loan, person, place, etc.).'
-        )}
-      />
+      <PageHeader title={STRINGS.cashbook.title} subtitle={STRINGS.cashbook.subtitle} />
 
-      <DayLockBanner />
-
-      {!db.settings.cashBookSecondPageConfirmed && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#edd29b] bg-[var(--accent-ochre-soft)] px-4 py-2.5 text-sm text-[#7e4a05]">
-          <div className="flex items-start gap-2">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{STRINGS.cashbook.confirmBanner[language]}</span>
-          </div>
-          <Button size="sm" variant="ochre" onClick={() => setActiveScreen('settings')}>
-            {STRINGS.confirmBadge[language]}
-          </Button>
-        </div>
-      )}
-
-      {/* Summary KPIs */}
-      <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Card className="p-4">
-          <div className="text-xs font-semibold text-[var(--ink-secondary)]">
-            {STRINGS.cashbook.openingCash[language]} (₹)
+      <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Card className="p-5">
+          <div className="text-sm font-semibold text-[var(--ink-secondary)]">
+            {STRINGS.cashbook.openingCash} (₹)
           </div>
           <input
             type="number"
             step="0.01"
-            value={db.settings.cashBookOpeningBalancePaise === 0 ? '' : paiseToRupeesInput(db.settings.cashBookOpeningBalancePaise)}
+            value={
+              db.settings.cashBookOpeningBalancePaise === 0
+                ? ''
+                : paiseToRupeesInput(db.settings.cashBookOpeningBalancePaise)
+            }
             placeholder="0"
             onChange={(e) =>
-              updateSettings({ cashBookOpeningBalancePaise: rupeesToPaise(e.target.value) }, 'Updated cash book opening balance')
+              updateSettings(
+                { cashBookOpeningBalancePaise: rupeesToPaise(e.target.value) },
+                'Updated cash book opening balance'
+              )
             }
-            className="tabular-nums mt-2 w-full rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-paper)] px-2.5 py-1 text-xl font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+            className="tabular-nums mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1.5 text-right text-2xl font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
           />
         </Card>
         <StatCard
-          label={STRINGS.cashbook.income[language]}
+          label={STRINGS.cashbook.income}
           value={formatINR(summary.totalIncomePaise)}
-          tone="success"
-          icon={<ArrowDownLeft className="h-4 w-4" />}
+          tone="in"
+          icon={<ArrowDownLeft className="h-5 w-5" />}
         />
         <StatCard
-          label={STRINGS.cashbook.expense[language]}
+          label={STRINGS.cashbook.expense}
           value={formatINR(summary.totalExpensePaise)}
-          tone="danger"
-          icon={<ArrowUpRight className="h-4 w-4" />}
+          tone="due"
+          icon={<ArrowUpRight className="h-5 w-5" />}
         />
         <StatCard
-          label={STRINGS.cashbook.closingCash[language]}
+          label={STRINGS.cashbook.closingCash}
           value={formatINR(summary.closingBalancePaise)}
           tone="primary"
         />
       </div>
 
-      {/* Add Entry Card */}
+      {/* Add / Edit Entry */}
       <Card className="mb-5 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div className="text-sm font-bold text-[var(--ink-primary)]">
+          <div className="text-base font-bold text-[var(--ink-primary)]">
             {editingEntryId
-              ? pickText(language, 'ரொக்கப் பதிவை திருத்து', 'Edit Cash Entry')
-              : `${STRINGS.cashbook.addEntry[language]} (${formatDateIN(selectedDate)})`}
+              ? 'Edit Cash Entry'
+              : `${STRINGS.cashbook.addEntry} (${formatDateIN(selectedDate)})`}
           </div>
-          <div className="flex gap-1.5">
+          <div className="flex gap-2">
             {editingEntryId && (
               <Button
                 size="sm"
@@ -221,77 +196,71 @@ export const CashBookScreen: React.FC = () => {
                   setDescription('');
                 }}
               >
-                {STRINGS.cancel[language]}
+                {STRINGS.cancel}
               </Button>
             )}
-            <Button size="sm" variant="ghost" onClick={() => setShowNewHead((s) => !s)}>
-              <Plus className="h-3.5 w-3.5" />
-              {pickText(language, 'தலைப்புகள்', 'Manage Heads')}
+            <Button size="sm" variant="secondary" onClick={() => setShowManageHeads((v) => !v)}>
+              <Plus className="h-4 w-4" />
+              {STRINGS.cashbook.manageHeads}
             </Button>
           </div>
         </div>
 
-        {showNewHead && (
-          <div className="mb-4 space-y-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3">
-            <form onSubmit={handleAddHead} className="grid gap-2 sm:grid-cols-12">
+        {showManageHeads && (
+          <div className="mb-4 space-y-3 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3">
+            <form onSubmit={handleSaveHead} className="grid gap-2 sm:grid-cols-12">
               <input
                 type="text"
-                placeholder={pickText(language, 'தலைப்பு (தமிழ்)', 'Head name (Tamil)')}
-                value={newHeadTa}
-                onChange={(e) => setNewHeadTa(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
-              />
-              <input
-                type="text"
-                placeholder={pickText(language, 'Head name (English)', 'Head name (English)')}
-                value={newHeadEn}
-                onChange={(e) => setNewHeadEn(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm sm:col-span-4"
+                placeholder="Head name"
+                value={newHeadName}
+                onChange={(e) => setNewHeadName(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-base sm:col-span-6"
               />
               <select
                 value={newHeadCategory}
                 onChange={(e) => setNewHeadCategory(e.target.value as CashBookHead['category'])}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm sm:col-span-4"
               >
                 <option value="bank">Bank</option>
                 <option value="hand_loan">Hand Loan</option>
                 <option value="person">Person</option>
-                <option value="place">Place</option>
+                <option value="place">Place / Route</option>
                 <option value="collection">Collection</option>
                 <option value="expense">Expense</option>
                 <option value="other">Other</option>
               </select>
               <Button type="submit" size="sm" variant="primary" className="sm:col-span-2">
-                {editingHeadId ? STRINGS.save[language] : STRINGS.add[language]}
+                {editingHeadId ? STRINGS.save : STRINGS.add}
               </Button>
             </form>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               {db.cashHeads.map((h) => (
                 <div
                   key={h.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-white px-2.5 py-1 text-xs"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-white px-3 py-1 text-sm"
                 >
-                  <span className="font-semibold">{language === 'ta' ? h.nameTa : h.nameEn}</span>
+                  <span className="font-semibold">{headLabel(h)}</span>
                   <button
                     type="button"
                     onClick={() => {
                       setEditingHeadId(h.id);
-                      setNewHeadTa(h.nameTa);
-                      setNewHeadEn(h.nameEn);
+                      setNewHeadName(headLabel(h));
                       setNewHeadCategory(h.category);
                     }}
                     className="cursor-pointer text-[var(--accent-primary)]"
                     aria-label="Edit head"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="h-3.5 w-3.5" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => deleteCashHead(h.id)}
-                    className="cursor-pointer text-[var(--accent-danger)]"
+                    onClick={() => {
+                      if (window.confirm(`Delete head "${headLabel(h)}"?`)) deleteCashHead(h.id);
+                    }}
+                    className="cursor-pointer text-[var(--accent-due)]"
                     aria-label="Delete head"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               ))}
@@ -299,183 +268,178 @@ export const CashBookScreen: React.FC = () => {
           </div>
         )}
 
-        <form onSubmit={handleAddEntry} className="grid gap-3 sm:grid-cols-12">
+        <form onSubmit={handleSubmitEntry} className="grid gap-3 sm:grid-cols-12">
           <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {pickText(language, 'வகை', 'Type')}
+              Type
             </label>
             <select
-              disabled={isDateLocked}
               value={type}
               onChange={(e) => setType(e.target.value as 'income' | 'expense')}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm font-semibold"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base font-semibold"
             >
-              <option value="income">{STRINGS.cashbook.income[language]}</option>
-              <option value="expense">{STRINGS.cashbook.expense[language]}</option>
+              <option value="income">{STRINGS.cashbook.income}</option>
+              <option value="expense">{STRINGS.cashbook.expense}</option>
             </select>
           </div>
           <div className="sm:col-span-3">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {STRINGS.cashbook.head[language]}
+              {STRINGS.cashbook.head}
             </label>
             <select
-              disabled={isDateLocked}
               value={headId}
               onChange={(e) => {
                 setHeadId(e.target.value);
                 const h = headById.get(e.target.value);
                 if (h) setType(h.defaultType);
               }}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base"
             >
               {db.cashHeads
                 .filter((h) => h.active)
                 .map((h) => (
                   <option key={h.id} value={h.id}>
-                    {language === 'ta' ? h.nameTa : h.nameEn}
+                    {headLabel(h)}
                   </option>
                 ))}
             </select>
           </div>
           <div className="sm:col-span-3">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {STRINGS.cashbook.description[language]}
+              {STRINGS.cashbook.description}
             </label>
             <input
               type="text"
-              disabled={isDateLocked}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder={pickText(language, 'விவரம்...', 'Description...')}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm"
+              placeholder="Description..."
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base"
             />
           </div>
           <div className="sm:col-span-2">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {STRINGS.amount[language]} (₹)
+              {STRINGS.amount} (₹)
             </label>
             <input
               type="number"
               min="0"
               step="0.01"
-              disabled={isDateLocked}
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0"
-              className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-bold"
+              className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold"
             />
           </div>
           <div className="flex items-end sm:col-span-2">
-                <Button type="submit" variant="primary" className="w-full" disabled={isDateLocked}>
-                  {editingEntryId ? STRINGS.save[language] : STRINGS.add[language]}
-                </Button>
+            <Button type="submit" variant="primary" className="w-full">
+              {editingEntryId ? STRINGS.save : STRINGS.add}
+            </Button>
           </div>
         </form>
       </Card>
 
-      {/* Filters & Ledger Table */}
+      {/* Filters & Entries Table */}
       <Card className="overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-            <span>{STRINGS.cashbook.fromDate[language]}:</span>
+        <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3 text-sm font-semibold">
+          <label className="flex items-center gap-1.5">
+            {STRINGS.cashbook.fromDate}:
             <input
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-xs"
+              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-sm"
             />
-            <span>{STRINGS.cashbook.toDate[language]}:</span>
+          </label>
+          <label className="flex items-center gap-1.5">
+            {STRINGS.cashbook.toDate}:
             <input
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-xs"
+              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-sm"
             />
-            <select
-              value={filterHeadId}
-              onChange={(e) => setFilterHeadId(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-xs"
-            >
-              <option value="all">{STRINGS.cashbook.allHeads[language]}</option>
-              {db.cashHeads.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {language === 'ta' ? h.nameTa : h.nameEn}
-                </option>
-              ))}
-            </select>
-          </div>
+          </label>
+          <select
+            value={filterHeadId}
+            onChange={(e) => setFilterHeadId(e.target.value)}
+            className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1 text-sm"
+          >
+            <option value="all">{STRINGS.cashbook.allHeads}</option>
+            {db.cashHeads.map((h) => (
+              <option key={h.id} value={h.id}>
+                {headLabel(h)}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="border-b border-[var(--border-ledger)] bg-[var(--bg-paper)] text-xs font-bold text-[var(--ink-secondary)]">
-              <tr>
-                <th className="px-4 py-2.5 text-left">{STRINGS.date[language]}</th>
-                <th className="px-3 py-2.5 text-left">{STRINGS.cashbook.head[language]}</th>
-                <th className="px-3 py-2.5 text-left">{STRINGS.cashbook.description[language]}</th>
-                <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.income[language]}</th>
-                <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.expense[language]}</th>
-                <th className="w-24 px-2 py-2.5" />
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-ledger)]">
-              {filteredEntries.map((entry) => {
-                const head = headById.get(entry.headId);
-                return (
-                  <tr key={entry.id} className="hover:bg-[var(--bg-paper)]">
-                    <td className="tabular-nums px-4 py-2.5 whitespace-nowrap">
-                      {formatDateIN(entry.date)}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <Badge tone={entry.type === 'income' ? 'success' : 'danger'}>
-                        {head ? (language === 'ta' ? head.nameTa : head.nameEn) : entry.headId}
-                      </Badge>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span>{entry.description}</span>
-                      {entry.isDemoSample && (
-                        <Badge tone="neutral" className="ml-2">
-                          {STRINGS.sampleBadge[language]}
-                        </Badge>
-                      )}
-                    </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-success)]">
-                      {entry.type === 'income' ? formatINR(entry.amountPaise) : '—'}
-                    </td>
-                    <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-danger)]">
-                      {entry.type === 'expense' ? formatINR(entry.amountPaise) : '—'}
-                    </td>
-                    <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => loadEntryForEdit(entry)}
-                        aria-label="Edit cash entry"
-                      >
-                        <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => deleteCashEntry(entry.id)}
-                        aria-label="Delete cash entry"
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-[var(--accent-danger)]" />
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-              {filteredEntries.length === 0 && (
+        {filteredEntries.length === 0 ? (
+          <EmptyState
+            title="No cash book entries in this range"
+            description="Record an income or expense entry using the form above."
+          />
+        ) : (
+          <div className="max-h-[60vh] overflow-auto">
+            <table className="w-full text-base">
+              <thead className="sticky top-0 border-b border-[var(--border-strong)] bg-[var(--bg-app)] text-sm font-bold text-[var(--ink-secondary)]">
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-[var(--ink-muted)]">
-                    {STRINGS.noData[language]}
-                  </td>
+                  <th className="px-4 py-2.5 text-left">{STRINGS.date}</th>
+                  <th className="px-3 py-2.5 text-left">{STRINGS.cashbook.head}</th>
+                  <th className="px-3 py-2.5 text-left">{STRINGS.cashbook.description}</th>
+                  <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.income}</th>
+                  <th className="px-3 py-2.5 text-right">{STRINGS.cashbook.expense}</th>
+                  <th className="w-24 px-2 py-2.5" />
                 </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                {filteredEntries.map((entry) => {
+                  const head = headById.get(entry.headId);
+                  return (
+                    <tr key={entry.id} className="hover:bg-[var(--bg-app)]">
+                      <td className="tabular-nums px-4 py-2.5 whitespace-nowrap">
+                        {formatDateIN(entry.date)}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Badge tone={entry.type === 'income' ? 'in' : 'due'}>
+                          {head ? headLabel(head) : entry.headId}
+                        </Badge>
+                      </td>
+                      <td className="px-3 py-2.5">{entry.description}</td>
+                      <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-in)]">
+                        {entry.type === 'income' ? formatINR(entry.amountPaise) : '—'}
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-due)]">
+                        {entry.type === 'expense' ? formatINR(entry.amountPaise) : '—'}
+                      </td>
+                      <td className="px-2 py-2.5 text-center whitespace-nowrap">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => loadEntryForEdit(entry)}
+                          aria-label="Edit entry"
+                        >
+                          <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            if (window.confirm(`Delete "${entry.description}" (${formatINR(entry.amountPaise)})?`)) {
+                              deleteCashEntry(entry.id);
+                            }
+                          }}
+                          aria-label="Delete entry"
+                        >
+                          <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
     </div>
   );

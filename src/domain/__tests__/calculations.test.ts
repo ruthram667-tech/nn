@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clampReturnQty,
   computeCashBookSummary,
+  computeDashboardSummary,
   computePartyBill,
   computePartyStatement,
+  computePurchaseRows,
   computeStockSummary,
   resolveRateRule,
 } from '../calculations';
@@ -13,9 +16,11 @@ import { deduplicateBackups, deduplicateDatabase } from '../deduplicate';
 import { runMigrations, validateBackupPayload } from '../../db/storage';
 
 describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
-  it('starts the production database completely empty of ledger data', () => {
+  it('starts the production database completely empty of party names and ledger data', () => {
     const empty = createEmptyDatabase();
+    expect(empty.schemaVersion).toBe(2);
     expect(empty.parties).toHaveLength(0);
+    expect(empty.partyNameHistory).toHaveLength(0);
     expect(empty.purchases).toHaveLength(0);
     expect(empty.supplies).toHaveLength(0);
     expect(empty.returns).toHaveLength(0);
@@ -82,12 +87,14 @@ describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
     expect(formatINR(bill.newBalancePaise)).toBe('₹1,495');
   });
 
-  it('marks News and Theekkathir rates as unconfirmed by default', () => {
+  it('defaults News and Theekkathir rates to 0 with no confirm badges', () => {
     const db = createTestLedgerFixture();
     const newsRule = resolveRateRule('news', TEST_LEDGER_DATE, db.rateRules);
     const theekRule = resolveRateRule('theekkathir', TEST_LEDGER_DATE, db.rateRules);
-    expect(newsRule.rule?.isConfirmed).toBe(false);
-    expect(theekRule.rule?.isConfirmed).toBe(false);
+    expect(newsRule.rule?.ratePaise).toBe(0);
+    expect(theekRule.rule?.ratePaise).toBe(0);
+    expect(newsRule.rule?.isConfirmed).toBe(true);
+    expect(theekRule.rule?.isConfirmed).toBe(true);
   });
 });
 
@@ -211,7 +218,112 @@ describe('Integer paise math and configurable rules', () => {
     const bad = validateBackupPayload({ foo: 'bar' });
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
-    expect(migrated.schemaVersion).toBe(1);
+    expect(migrated.schemaVersion).toBe(2);
+  });
+
+  it('computes all 6 Dashboard cards and carries balance forward when editing an older date', () => {
+    const db = createTestLedgerFixture();
+
+    const day1 = computeDashboardSummary(TEST_LEDGER_DATE, db);
+    expect(day1.totalResourcesQty).toBe(1286); // total received
+    expect(day1.totalPaise).toBe(day1.openingBalancePaise + day1.totalRevenuePaise);
+    expect(day1.closingBalancePaise).toBe(day1.totalPaise - day1.currentCollectionPaise);
+    expect(day1.currentCollectionPaise).toBe(150000);
+
+    // Day 2 starts with Day 1's closing balance as Opening Balance
+    const day2Before = computeDashboardSummary('2026-12-02', db);
+    expect(day2Before.openingBalancePaise).toBe(day1.closingBalancePaise);
+    expect(day2Before.totalResourcesQty).toBe(0);
+    expect(day2Before.totalRevenuePaise).toBe(0);
+    expect(day2Before.closingBalancePaise).toBe(day1.closingBalancePaise);
+
+    // Edit Day 1: add 10 copies of Dinakaran (₹8, 10% comm -> net ₹72) for Neelakandan
+    db.supplies.push({
+      id: 'sup-edit-yesterday',
+      date: TEST_LEDGER_DATE,
+      partyId: 'neelakandan',
+      publicationId: 'dinakaran',
+      quantity: 30, // total 20 -> 50 (+30 * 8 * 0.9 = +₹216 net)
+      updatedAt: '2026-12-02T08:00:00Z',
+    });
+    const day2After = computeDashboardSummary('2026-12-02', db);
+    expect(day2After.openingBalancePaise).toBe(day1.closingBalancePaise + 21600);
+    expect(day2After.totalPaise).toBe(day2After.openingBalancePaise);
+  });
+
+  it('clamps returns so returns never exceed supplied copies', () => {
+    expect(clampReturnQty(10, 4)).toBe(4);
+    expect(clampReturnQty(10, 15)).toBe(10);
+    expect(clampReturnQty(0, 5)).toBe(0);
+    expect(clampReturnQty(8, -3)).toBe(0);
+  });
+
+  it('handles Purchase balance and supplied overrides with edited flag and reset', () => {
+    const db = createTestLedgerFixture();
+    const initial = computePurchaseRows(TEST_LEDGER_DATE, db).find(
+      (r) => r.publication.id === 'dinakaran'
+    )!;
+    expect(initial.receivedQty).toBe(90);
+    expect(initial.suppliedQty).toBe(78);
+    expect(initial.balanceQty).toBe(12);
+    expect(initial.isBalanceEdited).toBe(false);
+    expect(initial.isSuppliedEdited).toBe(false);
+
+    // Apply balance override
+    const pur = db.purchases.find((p) => p.publicationId === 'dinakaran')!;
+    pur.balanceOverride = 15;
+    const overridden = computePurchaseRows(TEST_LEDGER_DATE, db).find(
+      (r) => r.publication.id === 'dinakaran'
+    )!;
+    expect(overridden.balanceQty).toBe(15);
+    expect(overridden.computedBalanceQty).toBe(12);
+    expect(overridden.isBalanceEdited).toBe(true);
+
+    // Reset override
+    pur.balanceOverride = null;
+    const reset = computePurchaseRows(TEST_LEDGER_DATE, db).find(
+      (r) => r.publication.id === 'dinakaran'
+    )!;
+    expect(reset.balanceQty).toBe(12);
+    expect(reset.isBalanceEdited).toBe(false);
+  });
+
+  it('migrates v1 storage cleanly to v2 without losing returns or old home entries', () => {
+    const v1Raw = {
+      ...createTestLedgerFixture(),
+      schemaVersion: 1,
+      returns: [
+        {
+          id: 'ret-legacy-1',
+          date: TEST_LEDGER_DATE,
+          partyId: 'neelakandan',
+          publicationId: 'dinakaran',
+          quantity: 3,
+          updatedAt: '2026-12-01T08:00:00Z',
+        },
+      ],
+      settings: {
+        ...createTestLedgerFixture().settings,
+        pinEnabled: true,
+        pinHash: 'pin_legacy',
+        lockPastDays: true,
+        referenceDateMode: 'ledger',
+        defaultLanguage: 'ta',
+      },
+    };
+    const migrated = runMigrations(v1Raw);
+    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.returns).toHaveLength(1);
+    expect(migrated.returns[0].quantity).toBe(3);
+    // Old isHome row preserved safely in storage
+    expect(migrated.parties.some((p) => p.isHome)).toBe(true);
+    // Autocomplete history populated from existing parties
+    expect(migrated.partyNameHistory.length).toBeGreaterThan(0);
+    // Obsolete PIN/lock/language keys stripped
+    const settingsRec = migrated.settings as unknown as Record<string, unknown>;
+    expect('pinEnabled' in settingsRec).toBe(false);
+    expect('lockPastDays' in settingsRec).toBe(false);
+    expect('defaultLanguage' in settingsRec).toBe(false);
   });
 
   it('has zero duplicate rows in the fixture and deduplicates all tables + remaps foreign keys', () => {
