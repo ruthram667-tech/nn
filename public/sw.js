@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-news-agency-v3';
+const CACHE_NAME = 'tn-news-agency-v4';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

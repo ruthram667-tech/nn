@@ -69,7 +69,9 @@ export const STRINGS = {
     stock: 'Stock',
     bills: 'Supply Bill',
     cashbook: 'Cash Book',
+    employees: 'Employees',
     reports: 'Reports',
+    setup: 'Setup',
     masters: 'Masters',
     backup: 'Backup',
   },
@@ -169,6 +171,11 @@ export const STRINGS = {
     outstanding_list: 'Outstanding List',
     publication_sales: 'Publication Sales',
     cash_book: 'Cash Book Report',
+    employee_collection: 'Employee Collection',
+    attendance_report: 'Attendance',
+    salary_sheet: 'Salary Sheet',
+    extras_summary: 'Extras Summary',
+    profit_report: 'Profit Report',
   },
 
   masters: {

@@ -18,8 +18,42 @@ export function createTestLedgerFixture(): LedgerDatabase {
   const db = createEmptyDatabase();
   const now = '2026-12-01T06:00:00.000Z';
 
+  db.setupCompleted = true;
+  db.settings.agencyNameEn = 'Test Agency';
   db.settings.cashBookOpeningBalancePaise = 500000;
-  db.rateRules = db.rateRules.map((r) => ({ ...r, effectiveFrom: TEST_LEDGER_DATE }));
+
+  db.publications = [
+    { id: 'dinakaran', nameTa: 'Dinakaran', nameEn: 'Dinakaran', shortName: 'DNK', sortOrder: 1, active: true, rateConfirmed: true },
+    { id: 'dinamalar', nameTa: 'Dinamalar', nameEn: 'Dinamalar (Malar)', shortName: 'MLR', sortOrder: 2, active: true, rateConfirmed: true },
+    { id: 'dinathanthi', nameTa: 'Daily Thanthi', nameEn: 'Daily Thanthi', shortName: 'THT', sortOrder: 3, active: true, rateConfirmed: true },
+    { id: 'hindu_tamil', nameTa: 'Hindu Tamil', nameEn: 'Hindu Tamil', shortName: 'HT', sortOrder: 4, active: true, rateConfirmed: true },
+    { id: 'the_hindu', nameTa: 'The Hindu', nameEn: 'The Hindu', shortName: 'TH', sortOrder: 5, active: true, rateConfirmed: true },
+    { id: 'dinamani', nameTa: 'Dinamani', nameEn: 'Dinamani (Mani)', shortName: 'MNI', sortOrder: 6, active: true, rateConfirmed: true },
+    { id: 'express', nameTa: 'Indian Express', nameEn: 'Indian Express', shortName: 'EXP', sortOrder: 7, active: true, rateConfirmed: true },
+    { id: 'news', nameTa: 'News', nameEn: 'News', shortName: 'NEWS', sortOrder: 8, active: true, rateConfirmed: true },
+    { id: 'theekkathir', nameTa: 'Theekkathir', nameEn: 'Theekkathir', shortName: 'THK', sortOrder: 9, active: true, rateConfirmed: true },
+  ];
+
+  db.rateRules = [
+    { id: 'rate-dinakaran-base', publicationId: 'dinakaran', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 600, ratePaise: 800, isConfirmed: true },
+    { id: 'rate-dinamalar-base', publicationId: 'dinamalar', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 700, ratePaise: 900, isConfirmed: true },
+    { id: 'rate-dinathanthi-base', publicationId: 'dinathanthi', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 600, ratePaise: 800, isConfirmed: true },
+    { id: 'rate-hindu_tamil-base', publicationId: 'hindu_tamil', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 600, ratePaise: 800, isConfirmed: true },
+    { id: 'rate-the_hindu-base', publicationId: 'the_hindu', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 600, ratePaise: 800, isConfirmed: true },
+    { id: 'rate-dinamani-base', publicationId: 'dinamani', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 700, ratePaise: 900, isConfirmed: true },
+    { id: 'rate-express-base', publicationId: 'express', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 700, ratePaise: 900, isConfirmed: true },
+    { id: 'rate-news-base', publicationId: 'news', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 0, ratePaise: 0, isConfirmed: true },
+    { id: 'rate-theekkathir-base', publicationId: 'theekkathir', effectiveFrom: TEST_LEDGER_DATE, weekday: null, purchaseRatePaise: 0, ratePaise: 0, isConfirmed: true },
+  ];
+
+  db.cashHeads = [
+    { id: 'head-collection', nameTa: 'Party Collection', nameEn: 'Party Collection', category: 'collection', defaultType: 'income', active: true },
+    { id: 'head-bank', nameTa: 'Bank', nameEn: 'Bank', category: 'bank', defaultType: 'expense', active: true },
+    { id: 'head-handloan', nameTa: 'Hand Loan', nameEn: 'Hand Loan', category: 'hand_loan', defaultType: 'expense', active: true },
+    { id: 'head-person', nameTa: 'Person', nameEn: 'Person', category: 'person', defaultType: 'income', active: true },
+    { id: 'head-place', nameTa: 'Place / Route', nameEn: 'Place / Route', category: 'place', defaultType: 'expense', active: true },
+    { id: 'head-expense', nameTa: 'Agency Expense', nameEn: 'Agency Expense', category: 'expense', defaultType: 'expense', active: true },
+  ];
 
   const parties: Party[] = [
     {

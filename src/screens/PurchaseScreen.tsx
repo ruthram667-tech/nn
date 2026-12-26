@@ -14,6 +14,7 @@ import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
 export const PurchaseScreen: React.FC = () => {
   const {
     db,
+    isOwner,
     selectedDate,
     setPurchaseQty,
     setPurchaseSuppliedOverride,
@@ -155,30 +156,37 @@ export const PurchaseScreen: React.FC = () => {
                       </span>
                     </td>
 
-                    {/* Rate (typed once per newspaper) */}
+                    {/* Rate (editable by Owner only; Staff sees read-only rate) */}
                     <td className="px-3 py-2 text-right">
-                      <input
-                        ref={(el) => setRef(rIdx, 1, el)}
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={row.ratePaise === 0 ? '' : paiseToRupeesInput(row.ratePaise)}
-                        placeholder="0"
-                        onFocus={(e) => e.target.select()}
-                        onKeyDown={(e) => handleKeyDown(e, rIdx, 1)}
-                        onChange={(e) => {
-                          const paise = rupeesToPaise(e.target.value);
-                          upsertRateRule({
-                            id: row.rateRule?.id ?? `rate-${row.publication.id}-${selectedDate}`,
-                            publicationId: row.publication.id,
-                            effectiveFrom: row.rateRule?.effectiveFrom ?? selectedDate,
-                            weekday: row.rateRule?.weekday ?? null,
-                            ratePaise: paise,
-                            isConfirmed: true,
-                          });
-                        }}
-                        className="tabular-nums no-print w-24 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-right text-base font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-                      />
+                      {isOwner ? (
+                        <input
+                          ref={(el) => setRef(rIdx, 1, el)}
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={row.ratePaise === 0 ? '' : paiseToRupeesInput(row.ratePaise)}
+                          placeholder="0"
+                          onFocus={(e) => e.target.select()}
+                          onKeyDown={(e) => handleKeyDown(e, rIdx, 1)}
+                          onChange={(e) => {
+                            const paise = rupeesToPaise(e.target.value);
+                            upsertRateRule({
+                              id: row.rateRule?.id ?? `rate-${row.publication.id}-${selectedDate}`,
+                              publicationId: row.publication.id,
+                              effectiveFrom: row.rateRule?.effectiveFrom ?? selectedDate,
+                              weekday: row.rateRule?.weekday ?? null,
+                              purchaseRatePaise: row.purchaseRatePaise,
+                              ratePaise: paise,
+                              isConfirmed: true,
+                            });
+                          }}
+                          className="tabular-nums no-print w-24 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-right text-base font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                        />
+                      ) : (
+                        <span className="tabular-nums no-print text-base font-semibold text-[var(--ink-secondary)]">
+                          {formatINR(row.ratePaise)}
+                        </span>
+                      )}
                       <span className="print-only tabular-nums">{formatINR(row.ratePaise)}</span>
                     </td>
 

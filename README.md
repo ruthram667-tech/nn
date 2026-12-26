@@ -1,27 +1,21 @@
-# Newspaper Ledger (Offline React + TypeScript + Vite)
+# Newspaper Ledger (Offline Agency Product — Schema v3)
 
-An offline-first Newspaper Agency billing and inventory web application with integer-paise arithmetic, spreadsheet-style keyboard entry, A4 and 80mm thermal printing, Excel/CSV export, JSON USB backup/restore, and full audit logging.
+A complete offline-first React 19 + TypeScript + Vite + Tailwind 4 product any newspaper agency can start from completely empty.
 
-## Key Features
-- **English-only UI** with bundled **Noto Sans Tamil** fallback font so user-typed Tamil names render cleanly offline.
-- **No PIN or day-lock friction** — every date is editable and automatically recalculates later dates' opening and closing balances; all edits are recorded in the audit log.
-- **Design system:** Left sidebar on desktop, bottom tab bar on mobile, sticky top date selector (`< DD-MM-YYYY >`), live `Saved` indicator, deep-blue accent, green for money in, red for dues, `16px+` base text, right-aligned tabular numbers, confirm-before-delete with **Undo**.
-- **Screens:**
-  1. **Dashboard** — strictly 6 read-only cards (`Total Revenue`, `Total Resources`, `Opening Balance`, `Current Collection`, `Closing Balance`, `Total`).
-  2. **Purchase** — `Received`, editable `Rate`, editable `Supplied`, editable `Balance` (defaults to `Received − Supplied`, marked `edited` with `Reset`).
-  3. **Supply Sheet** — no pre-filled party names; `+ Add name` with autocomplete, rename/delete; stacked `Supplied` and `Return` rows per party with net copies and `returns ≤ supplied` clamping.
-  4. **Stock** — live reconciliation, Excel export, A4 print.
-  5. **Supply Bill** — customer bills, A4 and 80mm thermal receipt preview/print, `+ Add` quick bill creator, inline payments.
-  6. **Cash Book** — dated income/expense entries, editable opening cash, customizable heads.
-  7. **Reports** — 7 printable/exportable reports.
-  8. **Masters** — full CRUD for Newspapers, Rates (effective date & weekday override), and Parties.
-  9. **Backup** — JSON backup/restore, local snapshots, duplicate cleanup, clear all data, audit log, user guide.
+## Highlights
+- **Offline Login & Roles (Web Crypto PBKDF2-SHA256):** First run shows **Create your agency** with a one-time recovery code. Owner has full access; Staff can only use Daily Entry, Billing (read-only rates), and Cash Book. No past-day lock — Login is the only gate.
+- **Zero Pre-Loaded Data:** Brand-new agencies start with zero newspapers, rates, employees, parties, extras, or records.
+- **5-Step Setup Wizard:** Newspapers (optional clickable suggestions), Rates (purchase + selling rate, effective date, optional weekday override), Employees, Customers / Parties (assigned employee, default quantities, opening balance), and Extras (bill or cashbook, one-time or monthly). Everything stays editable later under **Setup**.
+- **Daily Operations:** Fixed top date selector (default today), Purchase (editable Received, Rate, Supplied, Balance with `edited` flag + Reset), Supply Sheet (inline Return rows clamped `<= Supplied` + net copies + autocomplete), Stock, Supply Bill (`+ Add` quick bill creator, Extras, inline payments, A4 & 80mm thermal print), Cash Book (scheduled Extras strip + CRUD).
+- **Employees & Payroll:** Staff list, daily Present/Absent attendance, salary advances, and monthly salary sheet (`salary − advances`, optional absence deduction toggle).
+- **12 Reports:** Daily Supply Sheet, Purchase vs Supply, Party Statement, Monthly Bill, Outstanding List, Publication Sales, Cash Book, **Employee Collection**, **Attendance**, **Salary Sheet**, **Extras Summary**, and **Profit Report** (`sales − purchases − salaries − expenses + extra income`), with A4/80mm print and Excel/CSV export.
+- **Data Safety:** Schema v3 migration preserves existing records without loss (existing agencies only create the Owner login and skip the wizard), confirm-before-delete with Undo, full audit log with username, and JSON backup/restore with reminders.
 
 ## Commands
 ```bash
 npm install
-npm run dev      # Start local dev server
-npm test         # Run Vitest unit & migration tests
+npm run dev      # Local dev server
+npm test         # Run 20 Vitest tests (auth, dated rates, salary, profit, migration, backup)
 npm run build    # Type-check & build production bundle
 npm run preview  # Preview production build
 ```
@@ -30,4 +24,4 @@ npm run preview  # Preview production build
 ```bash
 docker compose up --build -d
 ```
-Then open `http://localhost:8080`.
+Open `http://localhost:8080`.

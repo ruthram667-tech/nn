@@ -37,6 +37,7 @@ export const MastersScreen: React.FC = () => {
   const [ratePubId, setRatePubId] = useState(db.publications[0]?.id ?? '');
   const [rateEffective, setRateEffective] = useState(() => getTodayISO());
   const [rateWeekday, setRateWeekday] = useState<string>('all');
+  const [rateBuyRupees, setRateBuyRupees] = useState('0');
   const [rateRupees, setRateRupees] = useState('8');
   const [rateLabel, setRateLabel] = useState('');
 
@@ -45,6 +46,7 @@ export const MastersScreen: React.FC = () => {
   const [pName, setPName] = useState('');
   const [pPhone, setPPhone] = useState('');
   const [pArea, setPArea] = useState('');
+  const [pEmpId, setPEmpId] = useState('');
   const [pComm, setPComm] = useState('0');
   const [pOpening, setPOpening] = useState('0');
   const [pIsHouse, setPIsHouse] = useState(false);
@@ -56,6 +58,7 @@ export const MastersScreen: React.FC = () => {
     setPName('');
     setPPhone('');
     setPArea('');
+    setPEmpId('');
     setPComm('0');
     setPOpening('0');
     setPIsHouse(false);
@@ -68,6 +71,7 @@ export const MastersScreen: React.FC = () => {
     setPName(partyLabel(party));
     setPPhone(party.phone);
     setPArea(party.area);
+    setPEmpId(party.assignedEmployeeId ?? '');
     setPComm(bpsToPercentLabel(party.commissionBps));
     setPOpening(paiseToRupeesInput(party.openingBalancePaise));
     setPIsHouse(party.isIndividualHouse);
@@ -98,14 +102,16 @@ export const MastersScreen: React.FC = () => {
 
   const handleSaveRate = (e: React.FormEvent) => {
     e.preventDefault();
-    const paise = rupeesToPaise(rateRupees);
-    if (paise < 0 || !ratePubId) return;
+    const sellPaise = rupeesToPaise(rateRupees);
+    const buyPaise = rupeesToPaise(rateBuyRupees);
+    if (sellPaise < 0 || !ratePubId) return;
     upsertRateRule({
       id: editingRateId ?? `rate-${Date.now()}`,
       publicationId: ratePubId,
       effectiveFrom: rateEffective,
       weekday: rateWeekday === 'all' ? null : (parseInt(rateWeekday, 10) as WeekdayIndex),
-      ratePaise: paise,
+      purchaseRatePaise: buyPaise,
+      ratePaise: sellPaise,
       isConfirmed: true,
       label: rateLabel.trim() || undefined,
     });
@@ -125,6 +131,7 @@ export const MastersScreen: React.FC = () => {
       nameEn: name,
       phone: pPhone.trim(),
       area: pArea.trim(),
+      assignedEmployeeId: pEmpId || undefined,
       isHome: existing?.isHome ?? false,
       isIndividualHouse: pIsHouse,
       commissionBps: percentToBps(pComm),
@@ -317,10 +324,21 @@ export const MastersScreen: React.FC = () => {
                 type="number"
                 min="0"
                 step="0.01"
+                value={rateBuyRupees}
+                onChange={(e) => setRateBuyRupees(e.target.value)}
+                placeholder="Buy ₹"
+                title="Purchase Rate"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base sm:col-span-2"
+              />
+              <input
+                type="number"
+                min="0"
+                step="0.01"
                 value={rateRupees}
                 onChange={(e) => setRateRupees(e.target.value)}
-                placeholder="Rate ₹"
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold sm:col-span-2"
+                placeholder="Sell ₹"
+                title="Selling Rate"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base font-bold sm:col-span-2"
               />
               <input
                 type="text"
@@ -329,7 +347,7 @@ export const MastersScreen: React.FC = () => {
                 placeholder="Label (optional)"
                 className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
               />
-              <Button type="submit" variant="primary" className="sm:col-span-1">
+              <Button type="submit" variant="primary" className="sm:col-span-3">
                 {STRINGS.save}
               </Button>
             </form>
@@ -342,7 +360,8 @@ export const MastersScreen: React.FC = () => {
                   <th className="px-4 py-2.5 text-left">Newspaper</th>
                   <th className="px-3 py-2.5 text-left">Effective From</th>
                   <th className="px-3 py-2.5 text-left">Day</th>
-                  <th className="px-3 py-2.5 text-right">{STRINGS.rate}</th>
+                  <th className="px-3 py-2.5 text-right">Buy Rate</th>
+                  <th className="px-3 py-2.5 text-right">Sell Rate</th>
                   <th className="w-24 px-2 py-2.5" />
                 </tr>
               </thead>
@@ -368,6 +387,9 @@ export const MastersScreen: React.FC = () => {
                             <span className="ml-2 text-xs text-[var(--ink-muted)]">({rule.label})</span>
                           )}
                         </td>
+                        <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-secondary)]">
+                          {formatINR(rule.purchaseRatePaise ?? rule.ratePaise)}
+                        </td>
                         <td className="tabular-nums px-3 py-2 text-right font-bold">
                           {formatINR(rule.ratePaise)}
                         </td>
@@ -380,6 +402,7 @@ export const MastersScreen: React.FC = () => {
                               setRatePubId(rule.publicationId);
                               setRateEffective(rule.effectiveFrom);
                               setRateWeekday(rule.weekday === null ? 'all' : String(rule.weekday));
+                              setRateBuyRupees(paiseToRupeesInput(rule.purchaseRatePaise ?? rule.ratePaise));
                               setRateRupees(paiseToRupeesInput(rule.ratePaise));
                               setRateLabel(rule.label ?? '');
                             }}
@@ -466,15 +489,32 @@ export const MastersScreen: React.FC = () => {
                 />
               </div>
 
-              <label className="flex items-center gap-2 text-sm font-medium">
-                <input
-                  type="checkbox"
-                  checked={pIsHouse}
-                  onChange={(e) => setPIsHouse(e.target.checked)}
-                  className="h-4 w-4 accent-[var(--accent-primary)]"
-                />
-                Individual house customer
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input
+                    type="checkbox"
+                    checked={pIsHouse}
+                    onChange={(e) => setPIsHouse(e.target.checked)}
+                    className="h-4 w-4 accent-[var(--accent-primary)]"
+                  />
+                  Individual house customer
+                </label>
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  Assigned Employee:
+                  <select
+                    value={pEmpId}
+                    onChange={(e) => setPEmpId(e.target.value)}
+                    className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1 text-sm"
+                  >
+                    <option value="">Unassigned</option>
+                    {db.employees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
               <div>
                 <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">

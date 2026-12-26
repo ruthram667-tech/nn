@@ -3,8 +3,12 @@ import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeAllPartyBillsForDate,
   computeCashBookSummary,
+  computeEmployeeCollections,
+  computeExtrasSummary,
   computePartyStatement,
+  computeProfitSummary,
   computePublicationSalesRange,
+  computeSalarySheet,
   computeStockSummary,
   formatDateIN,
   getMonthEndISO,
@@ -14,7 +18,7 @@ import type { ReportId } from '../domain/types';
 import { STRINGS, headLabel, partyLabel, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { exportToCsv, exportToExcel, printWithMode } from '../utils/export';
-import { Button, Card, PageHeader } from '../components/ui';
+import { Badge, Button, Card, PageHeader } from '../components/ui';
 
 const REPORT_IDS: ReportId[] = [
   'daily_supply',
@@ -24,6 +28,11 @@ const REPORT_IDS: ReportId[] = [
   'outstanding_list',
   'publication_sales',
   'cash_book',
+  'employee_collection',
+  'attendance_report',
+  'salary_sheet',
+  'extras_summary',
+  'profit_report',
 ];
 
 export const ReportsScreen: React.FC = () => {
@@ -31,18 +40,17 @@ export const ReportsScreen: React.FC = () => {
   const [reportId, setReportId] = useState<ReportId>('daily_supply');
   const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
   const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
+  const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
   const [partyId, setPartyId] = useState(db.parties[0]?.id ?? '');
 
   const pubs = useMemo(
     () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
     [db.publications]
   );
-
   const parties = useMemo(
     () => [...db.parties].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
     [db.parties]
   );
-
   const stock = useMemo(
     () =>
       computeStockSummary(
@@ -57,24 +65,19 @@ export const ReportsScreen: React.FC = () => {
       ),
     [selectedDate, db]
   );
-
   const allBillsToday = useMemo(
     () => computeAllPartyBillsForDate(selectedDate, db),
     [selectedDate, db]
   );
-
   const activeParty = parties.find((p) => p.id === partyId) ?? parties[0];
-
   const statement = useMemo(
     () => (activeParty ? computePartyStatement(activeParty, fromDate, toDate, db) : null),
     [activeParty, fromDate, toDate, db]
   );
-
   const pubSalesRange = useMemo(
     () => computePublicationSalesRange(fromDate, toDate, db),
     [fromDate, toDate, db]
   );
-
   const cashFiltered = useMemo(
     () =>
       db.cashEntries
@@ -82,16 +85,37 @@ export const ReportsScreen: React.FC = () => {
         .sort((a, b) => a.date.localeCompare(b.date)),
     [db.cashEntries, fromDate, toDate]
   );
-
   const cashSummary = useMemo(
-    () =>
-      computeCashBookSummary(
-        cashFiltered,
-        db.cashHeads,
-        db.settings.cashBookOpeningBalancePaise
-      ),
+    () => computeCashBookSummary(cashFiltered, db.cashHeads, db.settings.cashBookOpeningBalancePaise),
     [cashFiltered, db.cashHeads, db.settings.cashBookOpeningBalancePaise]
   );
+  const empCollections = useMemo(
+    () => computeEmployeeCollections(fromDate, toDate, db),
+    [fromDate, toDate, db]
+  );
+  const salarySheet = useMemo(() => computeSalarySheet(monthISO, db), [monthISO, db]);
+  const extrasSummary = useMemo(
+    () => computeExtrasSummary(fromDate, toDate, db),
+    [fromDate, toDate, db]
+  );
+  const profitSummary = useMemo(
+    () => computeProfitSummary(fromDate, toDate, db),
+    [fromDate, toDate, db]
+  );
+  const attendanceRows = useMemo(() => {
+    return db.employees
+      .filter((e) => e.active)
+      .map((emp) => {
+        const logs = db.attendance.filter(
+          (a) => a.employeeId === emp.id && a.date >= fromDate && a.date <= toDate
+        );
+        return {
+          emp,
+          present: logs.filter((a) => a.status === 'present').length,
+          absent: logs.filter((a) => a.status === 'absent').length,
+        };
+      });
+  }, [db.attendance, db.employees, fromDate, toDate]);
 
   const buildRowsForExport = (): Array<Array<string | number>> => {
     switch (reportId) {
@@ -107,18 +131,18 @@ export const ReportsScreen: React.FC = () => {
           return [partyLabel(party), ...vals, vals.reduce((a, b) => a + b, 0)];
         });
         body.push([
-          STRINGS.total,
+          'Total',
           ...pubs.map((pub) => stock.rows.find((r) => r.publication.id === pub.id)?.suppliedQty ?? 0),
           stock.totalSuppliedQty,
         ]);
         return [header, ...body];
       }
-      case 'purchase_vs_supply': {
-        const header = ['Newspaper', 'Rate (Rs)', 'Received', 'Supplied', 'Returns', 'Balance', 'Value (Rs)'];
+      case 'purchase_vs_supply':
         return [
-          header,
+          ['Newspaper', 'Buy Rate', 'Sell Rate', 'Received', 'Supplied', 'Returns', 'Balance', 'Value'],
           ...stock.rows.map((r) => [
             pubLabel(r.publication),
+            r.purchaseRatePaise / 100,
             r.ratePaise / 100,
             r.receivedQty,
             r.suppliedQty,
@@ -127,54 +151,40 @@ export const ReportsScreen: React.FC = () => {
             r.balanceValuePaise / 100,
           ]),
         ];
-      }
-      case 'party_statement': {
-        const header = ['Date', 'Copies', 'Returns', 'Gross (Rs)', 'Comm (Rs)', 'Net (Rs)', 'Paid (Rs)', 'Balance (Rs)'];
+      case 'party_statement':
         return [
-          header,
+          ['Date', 'Copies', 'Returns', 'Gross', 'Comm', 'Extras', 'Net', 'Paid', 'Balance'],
           ...(statement?.rows ?? []).map((r) => [
             formatDateIN(r.date),
             r.suppliedQty,
             r.returnedQty,
             r.grossPaise / 100,
             r.commissionPaise / 100,
+            0,
             r.netPaise / 100,
             r.paidPaise / 100,
             r.runningBalancePaise / 100,
           ]),
         ];
-      }
-      case 'monthly_bill': {
-        const header = ['Party', 'Copies', 'Gross (Rs)', 'Comm (Rs)', 'Returns (Rs)', 'Net (Rs)', 'Paid (Rs)', 'Closing Balance (Rs)'];
+      case 'monthly_bill':
         return [
-          header,
-          ...parties
-            .filter((p) => !p.isHome || db.settings.billIndividualHouseCustomers)
-            .map((party) => {
-              const st = computePartyStatement(party, fromDate, toDate, db);
-              const gross = st.rows.reduce((s, r) => s + r.grossPaise, 0);
-              const comm = st.rows.reduce((s, r) => s + r.commissionPaise, 0);
-              const ret = st.rows.reduce((s, r) => s + r.returnCreditPaise, 0);
-              return [
-                partyLabel(party),
-                st.totalSuppliedQty,
-                gross / 100,
-                comm / 100,
-                ret / 100,
-                st.totalNetPaise / 100,
-                st.totalPaidPaise / 100,
-                st.closingBalancePaise / 100,
-              ];
-            }),
+          ['Party', 'Copies', 'Total Net', 'Total Paid', 'Closing Due'],
+          ...parties.map((party) => {
+            const st = computePartyStatement(party, fromDate, toDate, db);
+            return [
+              partyLabel(party),
+              st.totalSuppliedQty,
+              st.totalNetPaise / 100,
+              st.totalPaidPaise / 100,
+              st.closingBalancePaise / 100,
+            ];
+          }),
         ];
-      }
-      case 'outstanding_list': {
-        const header = ['Party', 'Phone', 'Area', 'Opening Balance (Rs)', 'Net (Rs)', 'Paid (Rs)', 'Closing Due (Rs)'];
+      case 'outstanding_list':
         return [
-          header,
+          ['Party', 'Area', 'Opening Balance', 'Net Bill', 'Paid', 'Closing Due'],
           ...allBillsToday.map((b) => [
             partyLabel(b.party),
-            b.party.phone,
             b.party.area,
             b.previousBalancePaise / 100,
             b.netPaise / 100,
@@ -182,27 +192,22 @@ export const ReportsScreen: React.FC = () => {
             b.newBalancePaise / 100,
           ]),
         ];
-      }
-      case 'publication_sales': {
-        const header = ['Newspaper', 'Received', 'Supplied', 'Returns', 'Net Sold', 'Balance', 'Gross Sales (Rs)'];
+      case 'publication_sales':
         return [
-          header,
+          ['Newspaper', 'Received', 'Supplied', 'Returns', 'Net Sold', 'Gross Sales'],
           ...pubSalesRange.map((r) => [
             pubLabel(r.publication),
             r.receivedQty,
             r.suppliedQty,
             r.returnedQty,
             r.netSoldQty,
-            r.balanceQty,
             r.grossSalesPaise / 100,
           ]),
         ];
-      }
       case 'cash_book': {
-        const header = ['Date', 'Type', 'Head', 'Description', 'Amount (Rs)'];
         const headMap = new Map(db.cashHeads.map((h) => [h.id, headLabel(h)]));
         return [
-          header,
+          ['Date', 'Type', 'Head', 'Description', 'Amount'],
           ...cashFiltered.map((c) => [
             formatDateIN(c.date),
             c.type,
@@ -212,12 +217,64 @@ export const ReportsScreen: React.FC = () => {
           ]),
         ];
       }
+      case 'employee_collection':
+        return [
+          ['Employee', 'Role', 'Payments', 'Total Collected (Rs)'],
+          ...empCollections.map((r) => [r.employeeName, r.role, r.count, r.totalPaise / 100]),
+        ];
+      case 'attendance_report':
+        return [
+          ['Employee', 'Role', 'Present Days', 'Absent Days'],
+          ...attendanceRows.map((r) => [r.emp.name, r.emp.role, r.present, r.absent]),
+        ];
+      case 'salary_sheet':
+        return [
+          ['Employee', 'Present', 'Absent', 'Base Salary', 'Absence Ded.', 'Advances', 'Net Payable'],
+          ...salarySheet.map((r) => [
+            r.employee.name,
+            r.presentDays,
+            r.absentDays,
+            r.baseSalaryPaise / 100,
+            r.absenceDeductionPaise / 100,
+            r.advancesPaise / 100,
+            r.netPayablePaise / 100,
+          ]),
+        ];
+      case 'extras_summary':
+        return [
+          ['Name', 'Type', 'Target', 'Frequency', 'Occurrences', 'Total (Rs)'],
+          ...extrasSummary.items.map((i) => [
+            i.extra.name,
+            i.extra.type,
+            i.extra.target,
+            i.extra.frequency,
+            i.occurrences,
+            i.totalPaise / 100,
+          ]),
+        ];
+      case 'profit_report':
+        return [
+          ['Metric', 'Amount (Rs)'],
+          ['Sales (net after commission)', profitSummary.salesPaise / 100],
+          ['Purchases (at buy rate)', -profitSummary.purchasesPaise / 100],
+          ['Salaries', -profitSummary.salariesPaise / 100],
+          ['Expenses (Cash Book + Extra Expenses)', -profitSummary.expensesPaise / 100],
+          ['Extra Income', profitSummary.extraIncomePaise / 100],
+          ['Net Profit', profitSummary.profitPaise / 100],
+        ];
     }
   };
 
-  const usesRange = ['party_statement', 'monthly_bill', 'publication_sales', 'cash_book'].includes(
-    reportId
-  );
+  const usesRange = [
+    'party_statement',
+    'monthly_bill',
+    'publication_sales',
+    'cash_book',
+    'employee_collection',
+    'attendance_report',
+    'extras_summary',
+    'profit_report',
+  ].includes(reportId);
 
   return (
     <div>
@@ -262,14 +319,13 @@ export const ReportsScreen: React.FC = () => {
         }
       />
 
-      {/* Tabs */}
       <div className="no-print mb-4 flex flex-wrap gap-1.5">
         {REPORT_IDS.map((id) => (
           <button
             key={id}
             type="button"
             onClick={() => setReportId(id)}
-            className={`cursor-pointer rounded-lg border px-3.5 py-2 text-sm font-semibold transition ${
+            className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-semibold transition ${
               reportId === id
                 ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
                 : 'border-[var(--border-ledger)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
@@ -280,27 +336,40 @@ export const ReportsScreen: React.FC = () => {
         ))}
       </div>
 
-      {/* Filters */}
-      {usesRange && (
+      {(usesRange || reportId === 'salary_sheet') && (
         <Card className="no-print mb-4 flex flex-wrap items-center gap-3 px-4 py-3 text-sm font-semibold">
-          <label className="flex items-center gap-1.5">
-            From:
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
-            />
-          </label>
-          <label className="flex items-center gap-1.5">
-            To:
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
-            />
-          </label>
+          {reportId === 'salary_sheet' ? (
+            <label className="flex items-center gap-2">
+              Month:
+              <input
+                type="month"
+                value={monthISO}
+                onChange={(e) => e.target.value && setMonthISO(e.target.value)}
+                className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+              />
+            </label>
+          ) : (
+            <>
+              <label className="flex items-center gap-1.5">
+                From:
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                To:
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                />
+              </label>
+            </>
+          )}
           {reportId === 'party_statement' && (
             <label className="flex items-center gap-1.5">
               Customer:
@@ -326,8 +395,12 @@ export const ReportsScreen: React.FC = () => {
             {STRINGS.reports[reportId]}
           </div>
           <div className="text-xs text-[var(--ink-secondary)]">
-            {db.settings.agencyNameEn} •{' '}
-            {usesRange ? `${formatDateIN(fromDate)} – ${formatDateIN(toDate)}` : formatDateIN(selectedDate)}
+            {db.settings.agencyNameEn || 'Newspaper Agency'} •{' '}
+            {reportId === 'salary_sheet'
+              ? monthISO
+              : usesRange
+              ? `${formatDateIN(fromDate)} – ${formatDateIN(toDate)}`
+              : formatDateIN(selectedDate)}
           </div>
         </div>
 
@@ -366,19 +439,6 @@ export const ReportsScreen: React.FC = () => {
                   );
                 })}
               </tbody>
-              <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
-                <tr>
-                  <td className="px-3 py-2.5">Total</td>
-                  {pubs.map((pub) => (
-                    <td key={pub.id} className="tabular-nums px-2 py-2.5 text-right">
-                      {formatQty(stock.rows.find((r) => r.publication.id === pub.id)?.suppliedQty ?? 0)}
-                    </td>
-                  ))}
-                  <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-primary)]">
-                    {formatQty(stock.totalSuppliedQty)}
-                  </td>
-                </tr>
-              </tfoot>
             </table>
           )}
 
@@ -387,7 +447,8 @@ export const ReportsScreen: React.FC = () => {
               <thead className="bg-[var(--bg-app)] text-sm font-bold">
                 <tr>
                   <th className="px-4 py-2.5 text-left">Newspaper</th>
-                  <th className="px-3 py-2.5 text-right">Rate</th>
+                  <th className="px-3 py-2.5 text-right">Buy</th>
+                  <th className="px-3 py-2.5 text-right">Sell</th>
                   <th className="px-3 py-2.5 text-right">Received</th>
                   <th className="px-3 py-2.5 text-right">Supplied</th>
                   <th className="px-3 py-2.5 text-right">Returns</th>
@@ -399,6 +460,7 @@ export const ReportsScreen: React.FC = () => {
                 {stock.rows.map((r) => (
                   <tr key={r.publication.id}>
                     <td className="px-4 py-2 font-semibold">{pubLabel(r.publication)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.purchaseRatePaise)}</td>
                     <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.ratePaise)}</td>
                     <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.receivedQty)}</td>
                     <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.suppliedQty)}</td>
@@ -410,18 +472,6 @@ export const ReportsScreen: React.FC = () => {
                   </tr>
                 ))}
               </tbody>
-              <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
-                <tr>
-                  <td className="px-4 py-2.5" colSpan={2}>Total</td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(stock.totalReceivedQty)}</td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(stock.totalSuppliedQty)}</td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(stock.totalReturnsQty)}</td>
-                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(stock.totalBalanceQty)}</td>
-                  <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-primary)]">
-                    {formatINR(stock.totalBalanceValuePaise)}
-                  </td>
-                </tr>
-              </tfoot>
             </table>
           )}
 
@@ -429,11 +479,11 @@ export const ReportsScreen: React.FC = () => {
             <div className="p-4">
               <div className="mb-3 flex flex-wrap justify-between gap-2 text-base">
                 <div>
-                  <strong>{partyLabel(activeParty)}</strong> • Opening Balance:{' '}
+                  <strong>{partyLabel(activeParty)}</strong> • Opening:{' '}
                   <strong className="tabular-nums">{formatINR(statement.openingBalancePaise)}</strong>
                 </div>
                 <div>
-                  Closing Balance:{' '}
+                  Closing:{' '}
                   <strong className="tabular-nums text-[var(--accent-due)]">
                     {formatINR(statement.closingBalancePaise)}
                   </strong>
@@ -474,26 +524,24 @@ export const ReportsScreen: React.FC = () => {
                 <tr>
                   <th className="px-4 py-2.5 text-left">Party</th>
                   <th className="px-3 py-2.5 text-right">Copies</th>
-                  <th className="px-3 py-2.5 text-right">Total Net</th>
-                  <th className="px-3 py-2.5 text-right">Total Paid</th>
+                  <th className="px-3 py-2.5 text-right">Net Bill</th>
+                  <th className="px-3 py-2.5 text-right">Paid</th>
                   <th className="px-4 py-2.5 text-right">Closing Due</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
-                {parties
-                  .filter((p) => !p.isHome || db.settings.billIndividualHouseCustomers)
-                  .map((party) => {
-                    const st = computePartyStatement(party, fromDate, toDate, db);
-                    return (
-                      <tr key={party.id}>
-                        <td className="px-4 py-2 font-semibold">{partyLabel(party)}</td>
-                        <td className="tabular-nums px-3 py-2 text-right">{formatQty(st.totalSuppliedQty)}</td>
-                        <td className="tabular-nums px-3 py-2 text-right">{formatINR(st.totalNetPaise)}</td>
-                        <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(st.totalPaidPaise)}</td>
-                        <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(st.closingBalancePaise)}</td>
-                      </tr>
-                    );
-                  })}
+                {parties.map((party) => {
+                  const st = computePartyStatement(party, fromDate, toDate, db);
+                  return (
+                    <tr key={party.id}>
+                      <td className="px-4 py-2 font-semibold">{partyLabel(party)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right">{formatQty(st.totalSuppliedQty)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(st.totalNetPaise)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(st.totalPaidPaise)}</td>
+                      <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(st.closingBalancePaise)}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -504,7 +552,7 @@ export const ReportsScreen: React.FC = () => {
                 <tr>
                   <th className="px-4 py-2.5 text-left">Party</th>
                   <th className="px-3 py-2.5 text-left">Area</th>
-                  <th className="px-3 py-2.5 text-right">Opening Balance</th>
+                  <th className="px-3 py-2.5 text-right">Opening</th>
                   <th className="px-3 py-2.5 text-right">Net Bill</th>
                   <th className="px-3 py-2.5 text-right">Paid</th>
                   <th className="px-4 py-2.5 text-right">Closing Due</th>
@@ -525,14 +573,6 @@ export const ReportsScreen: React.FC = () => {
                     </tr>
                   ))}
               </tbody>
-              <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
-                <tr>
-                  <td className="px-4 py-2.5" colSpan={5}>Total</td>
-                  <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-due)]">
-                    {formatINR(allBillsToday.reduce((s, b) => s + Math.max(0, b.newBalancePaise), 0))}
-                  </td>
-                </tr>
-              </tfoot>
             </table>
           )}
 
@@ -598,12 +638,178 @@ export const ReportsScreen: React.FC = () => {
                   <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-in)]">{formatINR(cashSummary.totalIncomePaise)}</td>
                   <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-due)]">{formatINR(cashSummary.totalExpensePaise)}</td>
                 </tr>
-                <tr>
-                  <td className="px-4 py-2.5" colSpan={4}>Closing Cash</td>
-                  <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-primary)]">{formatINR(cashSummary.closingBalancePaise)}</td>
-                </tr>
               </tfoot>
             </table>
+          )}
+
+          {reportId === 'employee_collection' && (
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Employee</th>
+                  <th className="px-3 py-2.5 text-left">Role</th>
+                  <th className="px-3 py-2.5 text-right">Payments</th>
+                  <th className="px-4 py-2.5 text-right">Total Collected</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)]">
+                {empCollections.map((r) => (
+                  <tr key={r.employeeId}>
+                    <td className="px-4 py-2.5 font-semibold">{r.employeeName}</td>
+                    <td className="px-3 py-2.5"><Badge tone="neutral">{r.role}</Badge></td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{r.count}</td>
+                    <td className="tabular-nums px-4 py-2.5 text-right font-bold text-[var(--accent-in)]">
+                      {formatINR(r.totalPaise)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {reportId === 'attendance_report' && (
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Employee</th>
+                  <th className="px-3 py-2.5 text-left">Role</th>
+                  <th className="px-3 py-2.5 text-right">Present Days</th>
+                  <th className="px-4 py-2.5 text-right">Absent Days</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)]">
+                {attendanceRows.map((r) => (
+                  <tr key={r.emp.id}>
+                    <td className="px-4 py-2.5 font-semibold">{r.emp.name}</td>
+                    <td className="px-3 py-2.5"><Badge tone="neutral">{r.emp.role}</Badge></td>
+                    <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-in)]">{r.present}</td>
+                    <td className="tabular-nums px-4 py-2.5 text-right font-bold text-[var(--accent-due)]">{r.absent}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {reportId === 'salary_sheet' && (
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Employee</th>
+                  <th className="px-3 py-2.5 text-right">Present</th>
+                  <th className="px-3 py-2.5 text-right">Absent</th>
+                  <th className="px-3 py-2.5 text-right">Base Salary</th>
+                  <th className="px-3 py-2.5 text-right">Absence Ded.</th>
+                  <th className="px-3 py-2.5 text-right">Advances</th>
+                  <th className="px-4 py-2.5 text-right">Net Payable</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)]">
+                {salarySheet.map((r) => (
+                  <tr key={r.employee.id}>
+                    <td className="px-4 py-2.5 font-semibold">{r.employee.name}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{r.presentDays}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{r.absentDays}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatINR(r.baseSalaryPaise)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-due)]">
+                      {r.absenceDeductionPaise > 0 ? `−${formatINR(r.absenceDeductionPaise)}` : '—'}
+                    </td>
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-due)]">
+                      {r.advancesPaise > 0 ? `−${formatINR(r.advancesPaise)}` : '—'}
+                    </td>
+                    <td className="tabular-nums px-4 py-2.5 text-right font-bold text-[var(--accent-primary)]">
+                      {formatINR(r.netPayablePaise)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {reportId === 'extras_summary' && (
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Name</th>
+                  <th className="px-3 py-2.5 text-left">Type</th>
+                  <th className="px-3 py-2.5 text-left">Target</th>
+                  <th className="px-3 py-2.5 text-left">Frequency</th>
+                  <th className="px-3 py-2.5 text-right">Count</th>
+                  <th className="px-4 py-2.5 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)]">
+                {extrasSummary.items.map(({ extra, occurrences, totalPaise }) => (
+                  <tr key={extra.id}>
+                    <td className="px-4 py-2.5 font-semibold">{extra.name}</td>
+                    <td className="px-3 py-2.5">
+                      <Badge tone={extra.type === 'income' ? 'in' : 'due'}>{extra.type}</Badge>
+                    </td>
+                    <td className="px-3 py-2.5 text-sm">{extra.target}</td>
+                    <td className="px-3 py-2.5 text-sm">{extra.frequency}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{occurrences}</td>
+                    <td
+                      className={`tabular-nums px-4 py-2.5 text-right font-bold ${
+                        extra.type === 'income' ? 'text-[var(--accent-in)]' : 'text-[var(--accent-due)]'
+                      }`}
+                    >
+                      {formatINR(totalPaise)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {reportId === 'profit_report' && (
+            <div className="p-5">
+              <div className="mx-auto max-w-xl space-y-3 text-base">
+                <div className="flex justify-between">
+                  <span className="text-[var(--ink-secondary)]">Sales (net after commission)</span>
+                  <span className="tabular-nums font-bold text-[var(--accent-in)]">
+                    +{formatINR(profitSummary.salesPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ink-secondary)]">Purchases (at buy rate)</span>
+                  <span className="tabular-nums font-bold text-[var(--accent-due)]">
+                    −{formatINR(profitSummary.purchasesPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ink-secondary)]">Salaries</span>
+                  <span className="tabular-nums font-bold text-[var(--accent-due)]">
+                    −{formatINR(profitSummary.salariesPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ink-secondary)]">Expenses (Cash Book + Extra Expenses)</span>
+                  <span className="tabular-nums font-bold text-[var(--accent-due)]">
+                    −{formatINR(profitSummary.expensesPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[var(--ink-secondary)]">Extra Income</span>
+                  <span className="tabular-nums font-bold text-[var(--accent-in)]">
+                    +{formatINR(profitSummary.extraIncomePaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t-2 border-[var(--border-strong)] pt-3 text-xl font-bold">
+                  <span>Net Profit</span>
+                  <span
+                    className={`tabular-nums ${
+                      profitSummary.profitPaise >= 0
+                        ? 'text-[var(--accent-in)]'
+                        : 'text-[var(--accent-due)]'
+                    }`}
+                  >
+                    {formatINR(profitSummary.profitPaise)}
+                  </span>
+                </div>
+                <p className="pt-1 text-xs text-[var(--ink-muted)]">
+                  Formula: Sales − Purchases − Salaries − Expenses + Extra Income
+                </p>
+              </div>
+            </div>
           )}
         </div>
       </Card>

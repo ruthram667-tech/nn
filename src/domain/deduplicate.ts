@@ -1,8 +1,12 @@
 import type {
+  AttendanceEntry,
   AuditLogEntry,
+  AuthUser,
   BackupSnapshot,
   CashBookEntry,
   CashBookHead,
+  Employee,
+  ExtraItem,
   LedgerDatabase,
   Party,
   PaymentEntry,
@@ -10,12 +14,18 @@ import type {
   PurchaseEntry,
   RateRule,
   ReturnEntry,
+  SalaryAdvance,
   SupplyEntry,
 } from './types';
 
 export interface DedupeStats {
+  users: number;
   publications: number;
   rateRules: number;
+  employees: number;
+  attendance: number;
+  salaryAdvances: number;
+  extras: number;
   parties: number;
   purchases: number;
   supplies: number;
@@ -62,6 +72,96 @@ function rateNaturalKey(r: RateRule): string {
  * Keeps the most recently updated row for daily ledger tables.
  */
 export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
+  // 0. Auth Users (unique by id and normalized username)
+  const seenUserIds = new Set<string>();
+  const seenUsernames = new Set<string>();
+  const users: AuthUser[] = [];
+  let userRemoved = 0;
+  for (const u of input.users ?? []) {
+    const uname = norm(u.username);
+    if (seenUserIds.has(u.id) || seenUsernames.has(uname)) {
+      userRemoved += 1;
+      continue;
+    }
+    seenUserIds.add(u.id);
+    seenUsernames.add(uname);
+    users.push(u);
+  }
+
+  // 0b. Employees (unique by id and normalized name+phone)
+  const empIdMap = new Map<string, string>();
+  const empByKey = new Map<string, Employee>();
+  const seenEmpIds = new Set<string>();
+  const employees: Employee[] = [];
+  let empRemoved = 0;
+  for (const emp of input.employees ?? []) {
+    if (seenEmpIds.has(emp.id)) {
+      empRemoved += 1;
+      continue;
+    }
+    const key = `${norm(emp.name)}|${norm(emp.phone)}`;
+    const canonical = empByKey.get(key);
+    if (canonical) {
+      empIdMap.set(emp.id, canonical.id);
+      empRemoved += 1;
+      continue;
+    }
+    seenEmpIds.add(emp.id);
+    const copy = { ...emp };
+    empByKey.set(key, copy);
+    empIdMap.set(emp.id, copy.id);
+    employees.push(copy);
+  }
+  const mapEmp = (id: string) => empIdMap.get(id) ?? id;
+
+  // 0c. Attendance (unique by date + employeeId; latest updatedAt wins)
+  const attByKey = new Map<string, AttendanceEntry>();
+  let attRemoved = 0;
+  for (const raw of input.attendance ?? []) {
+    const a: AttendanceEntry = { ...raw, employeeId: mapEmp(raw.employeeId) };
+    const key = `${a.date}|${a.employeeId}`;
+    const existing = attByKey.get(key);
+    if (!existing) attByKey.set(key, a);
+    else {
+      attRemoved += 1;
+      if (newestTimestamp(a.updatedAt, existing.updatedAt)) attByKey.set(key, a);
+    }
+  }
+  const attendance = [...attByKey.values()];
+
+  // 0d. Salary Advances (unique by id and exact date+employee+amount+note)
+  const seenAdvIds = new Set<string>();
+  const seenAdvKeys = new Set<string>();
+  const salaryAdvances: SalaryAdvance[] = [];
+  let advRemoved = 0;
+  for (const raw of input.salaryAdvances ?? []) {
+    const a: SalaryAdvance = { ...raw, employeeId: mapEmp(raw.employeeId) };
+    const key = `${a.date}|${a.employeeId}|${a.amountPaise}|${norm(a.note)}`;
+    if (seenAdvIds.has(a.id) || seenAdvKeys.has(key)) {
+      advRemoved += 1;
+      continue;
+    }
+    seenAdvIds.add(a.id);
+    seenAdvKeys.add(key);
+    salaryAdvances.push(a);
+  }
+
+  // 0e. Extras (unique by id and normalized name+type+target+frequency+date+partyId)
+  const seenExtraIds = new Set<string>();
+  const seenExtraKeys = new Set<string>();
+  const extras: ExtraItem[] = [];
+  let extraRemoved = 0;
+  for (const ex of input.extras ?? []) {
+    const key = `${norm(ex.name)}|${ex.type}|${ex.target}|${ex.frequency}|${ex.date}|${ex.partyId ?? ''}`;
+    if (seenExtraIds.has(ex.id) || seenExtraKeys.has(key)) {
+      extraRemoved += 1;
+      continue;
+    }
+    seenExtraIds.add(ex.id);
+    seenExtraKeys.add(key);
+    extras.push(ex);
+  }
+
   // 1. Publications (unique by id and normalized Tamil+English name)
   const pubIdMap = new Map<string, string>();
   const pubByKey = new Map<string, Publication>();
@@ -315,8 +415,13 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
   }
 
   const stats: DedupeStats = {
+    users: userRemoved,
     publications: pubRemoved,
     rateRules: rateRemoved,
+    employees: empRemoved,
+    attendance: attRemoved,
+    salaryAdvances: advRemoved,
+    extras: extraRemoved,
     parties: partyRemoved,
     purchases: purchaseRemoved,
     supplies: supplyRemoved,
@@ -345,8 +450,13 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
   return {
     db: {
       ...input,
+      users,
       publications,
       rateRules,
+      employees,
+      attendance,
+      salaryAdvances,
+      extras,
       parties,
       partyNameHistory,
       purchases,
@@ -365,8 +475,13 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
 /** Fingerprint snapshot contents (ignoring volatile audit log timestamps/updatedAt) to remove identical backups. */
 function snapshotContentKey(data: LedgerDatabase): string {
   return JSON.stringify({
+    users: data.users,
     publications: data.publications,
     rateRules: data.rateRules,
+    employees: data.employees,
+    attendance: data.attendance,
+    salaryAdvances: data.salaryAdvances,
+    extras: data.extras,
     parties: data.parties,
     purchases: data.purchases,
     supplies: data.supplies,

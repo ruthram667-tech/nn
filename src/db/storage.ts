@@ -87,6 +87,59 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
       settings: cleanSettings,
     };
   },
+  3: (raw) => {
+    const defaults = createDefaultSettings();
+    const rawSettings = (raw.settings as Record<string, unknown> | undefined) ?? {};
+
+    // Preserve existing v2 records completely without data loss!
+    const existingPubs = Array.isArray(raw.publications) ? raw.publications : [];
+    const existingParties = Array.isArray(raw.parties) ? raw.parties : [];
+    const existingSupplies = Array.isArray(raw.supplies) ? raw.supplies : [];
+    const existingPurchases = Array.isArray(raw.purchases) ? raw.purchases : [];
+    const hasExistingData =
+      existingPubs.length > 0 ||
+      existingParties.length > 0 ||
+      existingSupplies.length > 0 ||
+      existingPurchases.length > 0;
+
+    // Backfill purchaseRatePaise on existing rate rules so old rates stay untouched
+    const rateRules = Array.isArray(raw.rateRules)
+      ? (raw.rateRules as Array<Record<string, unknown>>).map((r) => ({
+          ...r,
+          purchaseRatePaise:
+            typeof r.purchaseRatePaise === 'number'
+              ? r.purchaseRatePaise
+              : typeof r.ratePaise === 'number'
+              ? r.ratePaise
+              : 0,
+        }))
+      : [];
+
+    return {
+      ...raw,
+      schemaVersion: 3,
+      setupCompleted:
+        typeof raw.setupCompleted === 'boolean' ? raw.setupCompleted : hasExistingData,
+      users: Array.isArray(raw.users) ? raw.users : [],
+      rateRules,
+      employees: Array.isArray(raw.employees) ? raw.employees : [],
+      attendance: Array.isArray(raw.attendance) ? raw.attendance : [],
+      salaryAdvances: Array.isArray(raw.salaryAdvances) ? raw.salaryAdvances : [],
+      extras: Array.isArray(raw.extras) ? raw.extras : [],
+      settings: {
+        ...defaults,
+        ...rawSettings,
+        deductAbsenceFromSalary:
+          typeof rawSettings.deductAbsenceFromSalary === 'boolean'
+            ? rawSettings.deductAbsenceFromSalary
+            : false,
+        backupReminderDays:
+          typeof rawSettings.backupReminderDays === 'number'
+            ? rawSettings.backupReminderDays
+            : 7,
+      },
+    };
+  },
 };
 
 export function runMigrations(raw: unknown): LedgerDatabase {
@@ -106,7 +159,7 @@ export function runMigrations(raw: unknown): LedgerDatabase {
     version = nextVersion;
   }
 
-  // Ensure new optional settings fields get defaults even on matching schemaVersion
+  // Ensure new optional settings/tables get defaults even on matching schemaVersion
   const mergedSettings: Record<string, unknown> = {
     ...createDefaultSettings(),
     ...((current.settings as Record<string, unknown> | undefined) ?? {}),
@@ -118,6 +171,12 @@ export function runMigrations(raw: unknown): LedgerDatabase {
   delete mergedSettings.defaultLanguage;
   current.settings = mergedSettings;
   if (!Array.isArray(current.partyNameHistory)) current.partyNameHistory = [];
+  if (!Array.isArray(current.users)) current.users = [];
+  if (!Array.isArray(current.employees)) current.employees = [];
+  if (!Array.isArray(current.attendance)) current.attendance = [];
+  if (!Array.isArray(current.salaryAdvances)) current.salaryAdvances = [];
+  if (!Array.isArray(current.extras)) current.extras = [];
+  if (typeof current.setupCompleted !== 'boolean') current.setupCompleted = false;
 
   // Automatically strip any duplicate rows across all tables and remap references
   return deduplicateDatabase(current as unknown as LedgerDatabase).db;

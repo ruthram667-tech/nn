@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
-import { computeCashBookSummary, formatDateIN, getMonthEndISO } from '../domain/calculations';
+import { computeCashBookSummary, computeExtrasSummary, formatDateIN, getMonthEndISO } from '../domain/calculations';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type { CashBookEntry, CashBookHead } from '../domain/types';
 import { STRINGS, headLabel } from '../i18n/strings';
@@ -131,9 +131,37 @@ export const CashBookScreen: React.FC = () => {
     notify(editingHeadId ? 'Head updated' : 'Head added', 'success');
   };
 
+  const cashBookExtras = useMemo(() => {
+    const res = computeExtrasSummary(fromDate, toDate, db);
+    return res.items.filter((i) => i.extra.target === 'cashbook');
+  }, [db, fromDate, toDate]);
+
   return (
     <div>
       <PageHeader title={STRINGS.cashbook.title} subtitle={STRINGS.cashbook.subtitle} />
+
+      {cashBookExtras.length > 0 && (
+        <Card className="mb-4 p-3.5">
+          <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-muted)]">
+            Scheduled Extras for {formatDateIN(fromDate)} – {formatDateIN(toDate)}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {cashBookExtras.map(({ extra, occurrences, totalPaise }) => (
+              <div
+                key={extra.id}
+                className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] px-3 py-1.5 text-sm"
+              >
+                <span className="font-semibold">{extra.name}</span>
+                <Badge tone={extra.type === 'income' ? 'in' : 'due'}>{extra.type}</Badge>
+                <span className="tabular-nums font-bold">{formatINR(totalPaise)}</span>
+                {occurrences > 1 && (
+                  <span className="text-xs text-[var(--ink-muted)]">({occurrences}×)</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Card className="p-5">

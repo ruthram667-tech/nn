@@ -8,6 +8,14 @@ export type PrinterMode = 'a4' | 'thermal80';
 export type PlatformTarget = 'web_pwa' | 'windows_desktop' | 'android';
 export type WeekdayIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0=Sun..6=Sat
 
+export type UserRole = 'owner' | 'staff';
+export type EmployeeRole = 'delivery' | 'collection' | 'office';
+export type SalaryType = 'monthly' | 'daily';
+export type AttendanceStatus = 'present' | 'absent';
+export type ExtraType = 'income' | 'expense';
+export type ExtraTarget = 'bill' | 'cashbook';
+export type ExtraFrequency = 'one_time' | 'monthly';
+
 export type ScreenId =
   | 'dashboard'
   | 'purchase'
@@ -15,7 +23,9 @@ export type ScreenId =
   | 'stock'
   | 'bills'
   | 'cashbook'
+  | 'employees'
   | 'reports'
+  | 'setup'
   | 'masters'
   | 'backup';
 
@@ -26,13 +36,37 @@ export type ReportId =
   | 'monthly_bill'
   | 'outstanding_list'
   | 'publication_sales'
-  | 'cash_book';
+  | 'cash_book'
+  | 'employee_collection'
+  | 'attendance_report'
+  | 'salary_sheet'
+  | 'extras_summary'
+  | 'profit_report';
 
 /** All money values are integer paise (₹1 = 100 paise). */
 export type Paise = number;
 
 /** Percentages stored as integer basis points (10% = 1000 bps, 7.5% = 750 bps). */
 export type BasisPoints = number;
+
+export interface PasswordRecord {
+  saltHex: string;
+  hashHex: string;
+  iterations: number;
+}
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  phone: string;
+  password: PasswordRecord;
+  /** Only set on Owner account; salted PBKDF2 hash of one-time recovery code. */
+  recovery?: PasswordRecord;
+  active: boolean;
+  createdAt: string;
+}
 
 export interface Publication {
   id: string;
@@ -50,10 +84,56 @@ export interface RateRule {
   effectiveFrom: string; // YYYY-MM-DD
   /** If null, applies to all days unless a weekday override exists. */
   weekday: WeekdayIndex | null;
-  /** Optional special edition label (e.g. Pongal/Deepavali/Sunday supplement). */
   label?: string;
+  /** Wholesale purchase rate per copy (integer paise). */
+  purchaseRatePaise: Paise;
+  /** Customer selling rate per copy (integer paise). */
   ratePaise: Paise;
   isConfirmed: boolean;
+}
+
+export interface Employee {
+  id: string;
+  name: string;
+  phone: string;
+  role: EmployeeRole;
+  area: string;
+  salaryType: SalaryType;
+  salaryPaise: Paise;
+  joiningDate: string; // YYYY-MM-DD
+  active: boolean;
+}
+
+export interface AttendanceEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  employeeId: string;
+  status: AttendanceStatus;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface SalaryAdvance {
+  id: string;
+  date: string; // YYYY-MM-DD
+  employeeId: string;
+  amountPaise: Paise;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ExtraItem {
+  id: string;
+  name: string;
+  amountPaise: Paise;
+  type: ExtraType;
+  target: ExtraTarget;
+  frequency: ExtraFrequency;
+  /** Effective date (for one_time: applies on this date; for monthly: applies from this month onward). */
+  date: string;
+  /** Optional specific party ID when target === 'bill'. Omit for all billable parties. */
+  partyId?: string;
+  active: boolean;
 }
 
 export interface Party {
@@ -62,40 +142,32 @@ export interface Party {
   nameEn: string;
   phone: string;
   area: string;
+  /** Optional assigned employee ID for collection & delivery tracking. */
+  assignedEmployeeId?: string;
   /** True for legacy home/own distribution rows preserved in storage. */
   isHome: boolean;
-  /** True for individual house customer (vs agent/shop/line). */
   isIndividualHouse: boolean;
-  /** Default commission in basis points (e.g. 1000 = 10%). */
   commissionBps: BasisPoints;
-  /** Optional per-publication commission overrides (bps). */
   publicationCommissionBps: Record<string, BasisPoints>;
-  /** Opening balance as of openingBalanceDate (paise, positive = due to agency). */
   openingBalancePaise: Paise;
   openingBalanceDate: string;
-  /** Default daily supply quantities per publicationId. */
   defaultQty: Record<string, number>;
   sortOrder: number;
   active: boolean;
-  /** True when the row is a clearly labeled sample breakdown (not from snippet). */
   isDemoSample?: boolean;
 }
 
-/** Purchase / Paper received entry keyed by date + publicationId. */
 export interface PurchaseEntry {
   id: string;
-  date: string; // YYYY-MM-DD
+  date: string;
   publicationId: string;
   quantity: number;
-  /** Optional manual override for Supplied copies on the Purchase screen. */
   suppliedOverride?: number | null;
-  /** Optional manual override for Balance copies on the Purchase screen. */
   balanceOverride?: number | null;
   note?: string;
   updatedAt: string;
 }
 
-/** Daily supply entry keyed by date + partyId + publicationId. */
 export interface SupplyEntry {
   id: string;
   date: string;
@@ -105,7 +177,6 @@ export interface SupplyEntry {
   updatedAt: string;
 }
 
-/** Unsold return entry keyed by date + partyId + publicationId. */
 export interface ReturnEntry {
   id: string;
   date: string;
@@ -115,7 +186,6 @@ export interface ReturnEntry {
   updatedAt: string;
 }
 
-/** Payment received from a party. */
 export interface PaymentEntry {
   id: string;
   date: string;
@@ -143,7 +213,6 @@ export interface CashBookEntry {
   description: string;
   amountPaise: Paise;
   createdAt: string;
-  /** Optional link to the originating PaymentEntry so deleting the payment cleans up cleanly. */
   linkedPaymentId?: string;
   isDemoSample?: boolean;
 }
@@ -151,11 +220,12 @@ export interface CashBookEntry {
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
-  screen: ScreenId | 'system';
-  action: 'create' | 'update' | 'delete' | 'unlock' | 'backup' | 'restore' | 'settings';
+  screen: ScreenId | 'auth' | 'system';
+  action: 'create' | 'update' | 'delete' | 'unlock' | 'backup' | 'restore' | 'settings' | 'login' | 'logout';
   entityType: string;
   entityId: string;
   summary: string;
+  actor?: string;
   before?: string;
   after?: string;
 }
@@ -163,6 +233,7 @@ export interface AuditLogEntry {
 export interface AgencySettings {
   agencyNameTa: string;
   agencyNameEn: string;
+  ownerName: string;
   address: string;
   phone: string;
   platformTarget: PlatformTarget;
@@ -172,6 +243,8 @@ export interface AgencySettings {
   commissionScope: CommissionScope;
   includeHomeInStock: boolean;
   billIndividualHouseCustomers: boolean;
+  deductAbsenceFromSalary: boolean;
+  backupReminderDays: number;
   printerMode: PrinterMode;
   cashBookOpeningBalancePaise: Paise;
   cashBookSecondPageConfirmed: boolean;
@@ -181,16 +254,23 @@ export interface AgencySettings {
   textScale: TextScale;
   autoBackupEnabled: boolean;
   lastAutoBackupDate: string | null;
+  lastManualBackupDate: string | null;
 }
 
 export interface LedgerDatabase {
   schemaVersion: number;
   createdAt: string;
   updatedAt: string;
+  /** False on brand-new empty installs until the owner completes or finishes the Setup Wizard. */
+  setupCompleted: boolean;
+  users: AuthUser[];
   publications: Publication[];
   rateRules: RateRule[];
+  employees: Employee[];
+  attendance: AttendanceEntry[];
+  salaryAdvances: SalaryAdvance[];
+  extras: ExtraItem[];
   parties: Party[];
-  /** Previously used party/customer names for autocomplete across Supply Sheet & Supply Bill. */
   partyNameHistory: string[];
   purchases: PurchaseEntry[];
   supplies: SupplyEntry[];
@@ -214,6 +294,7 @@ export interface DashboardSummary {
 
 export interface PurchaseRow {
   publication: Publication;
+  purchaseRatePaise: Paise;
   ratePaise: Paise;
   rateRule: RateRule | null;
   receivedQty: number;
@@ -228,6 +309,7 @@ export interface PurchaseRow {
 
 export interface StockRow {
   publication: Publication;
+  purchaseRatePaise: Paise;
   ratePaise: Paise;
   rateRule: RateRule | null;
   isRateConfirmed: boolean;
@@ -267,10 +349,17 @@ export interface PartyBillLine {
   netPaise: Paise;
 }
 
+export interface PartyBillExtraLine {
+  extra: ExtraItem;
+  amountPaise: Paise; // positive for charge (income), negative for discount/credit (expense)
+}
+
 export interface PartyBill {
   party: Party;
   date: string;
   lines: PartyBillLine[];
+  extraLines: PartyBillExtraLine[];
+  extrasTotalPaise: Paise;
   totalSuppliedQty: number;
   totalReturnedQty: number;
   grossPaise: Paise;
@@ -296,6 +385,28 @@ export interface CashBookSummary {
     expensePaise: Paise;
     count: number;
   }>;
+}
+
+export interface SalarySheetRow {
+  employee: Employee;
+  daysInMonth: number;
+  presentDays: number;
+  absentDays: number;
+  baseSalaryPaise: Paise;
+  absenceDeductionPaise: Paise;
+  advancesPaise: Paise;
+  netPayablePaise: Paise;
+}
+
+export interface ProfitSummary {
+  fromDate: string;
+  toDate: string;
+  salesPaise: Paise;
+  purchasesPaise: Paise;
+  salariesPaise: Paise;
+  expensesPaise: Paise;
+  extraIncomePaise: Paise;
+  profitPaise: Paise;
 }
 
 export interface BackupSnapshot {

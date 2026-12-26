@@ -5,10 +5,13 @@ import {
   computeDashboardSummary,
   computePartyBill,
   computePartyStatement,
+  computeProfitSummary,
   computePurchaseRows,
+  computeSalarySheet,
   computeStockSummary,
   resolveRateRule,
 } from '../calculations';
+import { createUserRecord, normalizeRecoveryCode, verifySecretPBKDF2 } from '../auth';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
 import { createEmptyDatabase } from '../seed';
 import { TEST_LEDGER_DATE, createTestLedgerFixture } from './ledger-fixture';
@@ -16,9 +19,16 @@ import { deduplicateBackups, deduplicateDatabase } from '../deduplicate';
 import { runMigrations, validateBackupPayload } from '../../db/storage';
 
 describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
-  it('starts the production database completely empty of party names and ledger data', () => {
+  it('starts a brand-new install completely empty (zero newspapers, rates, parties, users, or records)', () => {
     const empty = createEmptyDatabase();
-    expect(empty.schemaVersion).toBe(2);
+    expect(empty.schemaVersion).toBe(3);
+    expect(empty.setupCompleted).toBe(false);
+    expect(empty.users).toHaveLength(0);
+    expect(empty.publications).toHaveLength(0);
+    expect(empty.rateRules).toHaveLength(0);
+    expect(empty.employees).toHaveLength(0);
+    expect(empty.extras).toHaveLength(0);
+    expect(empty.cashHeads).toHaveLength(0);
     expect(empty.parties).toHaveLength(0);
     expect(empty.partyNameHistory).toHaveLength(0);
     expect(empty.purchases).toHaveLength(0);
@@ -120,6 +130,7 @@ describe('Integer paise math and configurable rules', () => {
       publicationId: 'dinamalar',
       effectiveFrom: '2026-12-01',
       weekday: 0,
+      purchaseRatePaise: 900,
       ratePaise: 1200,
       isConfirmed: true,
       label: 'Sunday Supplement',
@@ -218,7 +229,193 @@ describe('Integer paise math and configurable rules', () => {
     const bad = validateBackupPayload({ foo: 'bar' });
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
-    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.schemaVersion).toBe(3);
+  });
+
+  it('hashes owner passwords and one-time recovery codes using salted PBKDF2', async () => {
+    const { user, recoveryCode } = await createUserRecord({
+      username: 'Owner',
+      displayName: 'Agency Owner',
+      password: 'secret-password',
+      role: 'owner',
+      withRecoveryCode: true,
+    });
+    expect(user.username).toBe('owner');
+    expect(recoveryCode).toBeDefined();
+    expect(user.password.saltHex.length).toBe(32);
+    expect(user.password.hashHex).not.toContain('secret-password');
+    expect(await verifySecretPBKDF2('secret-password', user.password)).toBe(true);
+    expect(await verifySecretPBKDF2('wrong-password', user.password)).toBe(false);
+    expect(
+      await verifySecretPBKDF2(normalizeRecoveryCode(recoveryCode!), user.recovery)
+    ).toBe(true);
+  });
+
+  it('keeps past bills unchanged when a new rate takes effect on a later date', () => {
+    const db = createTestLedgerFixture();
+    const neel = db.parties.find((p) => p.id === 'neelakandan')!;
+    const before = computePartyBill(neel, TEST_LEDGER_DATE, db);
+
+    // Rate increase effective 2026-12-05
+    db.rateRules.push({
+      id: 'rate-dinakaran-new',
+      publicationId: 'dinakaran',
+      effectiveFrom: '2026-12-05',
+      weekday: null,
+      purchaseRatePaise: 900,
+      ratePaise: 1200,
+      isConfirmed: true,
+    });
+
+    const after = computePartyBill(neel, TEST_LEDGER_DATE, db);
+    expect(after.grossPaise).toBe(before.grossPaise);
+    expect(after.newBalancePaise).toBe(before.newBalancePaise);
+    expect(resolveRateRule('dinakaran', '2026-12-05', db.rateRules).rule?.ratePaise).toBe(1200);
+    expect(resolveRateRule('dinakaran', TEST_LEDGER_DATE, db.rateRules).rule?.ratePaise).toBe(800);
+  });
+
+  it('calculates monthly salary minus advances with optional absence deduction', () => {
+    const db = createEmptyDatabase();
+    db.employees.push({
+      id: 'emp-1',
+      name: 'Ravi',
+      phone: '',
+      role: 'delivery',
+      area: 'Main',
+      salaryType: 'monthly',
+      salaryPaise: 900000, // ₹9,000 for 30-day month
+      joiningDate: '2026-11-01',
+      active: true,
+    });
+    db.attendance.push(
+      { id: 'a1', date: '2026-11-01', employeeId: 'emp-1', status: 'present', updatedAt: '' },
+      { id: 'a2', date: '2026-11-02', employeeId: 'emp-1', status: 'absent', updatedAt: '' }
+    );
+    db.salaryAdvances.push({
+      id: 'adv-1',
+      date: '2026-11-10',
+      employeeId: 'emp-1',
+      amountPaise: 100000, // ₹1,000
+      createdAt: '',
+    });
+
+    // Without absence deduction: 9000 - 1000 = 8000
+    db.settings.deductAbsenceFromSalary = false;
+    const sheetNoDed = computeSalarySheet('2026-11', db);
+    expect(sheetNoDed[0].absenceDeductionPaise).toBe(0);
+    expect(sheetNoDed[0].netPayablePaise).toBe(800000);
+
+    // With absence deduction: 9000 - (9000*1/30=300) - 1000 = 7700
+    db.settings.deductAbsenceFromSalary = true;
+    const sheetDed = computeSalarySheet('2026-11', db);
+    expect(sheetDed[0].absenceDeductionPaise).toBe(30000);
+    expect(sheetDed[0].netPayablePaise).toBe(770000);
+  });
+
+  it('computes Profit = Sales - Purchases - Salaries - Expenses + Extra Income', () => {
+    const db = createEmptyDatabase();
+    db.publications.push({
+      id: 'pub-1',
+      nameTa: 'Paper',
+      nameEn: 'Paper',
+      shortName: 'P',
+      sortOrder: 1,
+      active: true,
+      rateConfirmed: true,
+    });
+    db.rateRules.push({
+      id: 'r-1',
+      publicationId: 'pub-1',
+      effectiveFrom: '2026-12-01',
+      weekday: null,
+      purchaseRatePaise: 600, // ₹6 buy
+      ratePaise: 1000, // ₹10 sell
+      isConfirmed: true,
+    });
+    db.parties.push({
+      id: 'p-1',
+      nameTa: 'Shop',
+      nameEn: 'Shop',
+      phone: '',
+      area: '',
+      isHome: false,
+      isIndividualHouse: false,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-12-01',
+      defaultQty: {},
+      sortOrder: 1,
+      active: true,
+    });
+    db.purchases.push({
+      id: 'pur-1',
+      date: '2026-12-01',
+      publicationId: 'pub-1',
+      quantity: 100, // ₹600 purchase cost
+      updatedAt: '',
+    });
+    db.supplies.push({
+      id: 'sup-1',
+      date: '2026-12-01',
+      partyId: 'p-1',
+      publicationId: 'pub-1',
+      quantity: 90, // ₹900 sales
+      updatedAt: '',
+    });
+    db.employees.push({
+      id: 'e-1',
+      name: 'Sam',
+      phone: '',
+      role: 'delivery',
+      area: '',
+      salaryType: 'monthly',
+      salaryPaise: 10000, // ₹100 salary
+      joiningDate: '2026-12-01',
+      active: true,
+    });
+    db.cashEntries.push({
+      id: 'c-1',
+      date: '2026-12-01',
+      type: 'expense',
+      headId: 'h-1',
+      description: 'Fuel',
+      amountPaise: 5000, // ₹50 expense
+      createdAt: '',
+    });
+    db.extras.push({
+      id: 'ex-1',
+      name: 'Delivery Charge',
+      amountPaise: 4000, // ₹40 extra income
+      type: 'income',
+      target: 'bill',
+      frequency: 'one_time',
+      date: '2026-12-01',
+      active: true,
+    });
+
+    const profit = computeProfitSummary('2026-12-01', '2026-12-31', db);
+    // 900 - 600 - 100 - 50 + 40 = ₹190
+    expect(profit.salesPaise).toBe(90000);
+    expect(profit.purchasesPaise).toBe(60000);
+    expect(profit.salariesPaise).toBe(10000);
+    expect(profit.expensesPaise).toBe(5000);
+    expect(profit.extraIncomePaise).toBe(4000);
+    expect(profit.profitPaise).toBe(19000);
+  });
+
+  it('round-trips Backup & Restore identically via JSON', () => {
+    const db = createTestLedgerFixture();
+    const json = JSON.parse(JSON.stringify({ data: db }));
+    const res = validateBackupPayload(json);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.db.parties).toEqual(db.parties);
+      expect(res.db.purchases).toEqual(db.purchases);
+      expect(res.db.supplies).toEqual(db.supplies);
+      expect(res.db.payments).toEqual(db.payments);
+      expect(res.db.rateRules).toEqual(db.rateRules);
+    }
   });
 
   it('computes all 6 Dashboard cards and carries balance forward when editing an older date', () => {
@@ -288,7 +485,7 @@ describe('Integer paise math and configurable rules', () => {
     expect(reset.isBalanceEdited).toBe(false);
   });
 
-  it('migrates v1 storage cleanly to v2 without losing returns or old home entries', () => {
+  it('migrates v1/v2 storage cleanly to v3 without losing returns, home entries, or existing records', () => {
     const v1Raw = {
       ...createTestLedgerFixture(),
       schemaVersion: 1,
@@ -312,14 +509,14 @@ describe('Integer paise math and configurable rules', () => {
       },
     };
     const migrated = runMigrations(v1Raw);
-    expect(migrated.schemaVersion).toBe(2);
+    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.setupCompleted).toBe(true); // Existing agency skips wizard!
+    expect(migrated.users).toHaveLength(0); // Only prompts to create Owner account
     expect(migrated.returns).toHaveLength(1);
     expect(migrated.returns[0].quantity).toBe(3);
-    // Old isHome row preserved safely in storage
+    expect(migrated.rateRules[0].purchaseRatePaise).toBeDefined();
     expect(migrated.parties.some((p) => p.isHome)).toBe(true);
-    // Autocomplete history populated from existing parties
     expect(migrated.partyNameHistory.length).toBeGreaterThan(0);
-    // Obsolete PIN/lock/language keys stripped
     const settingsRec = migrated.settings as unknown as Record<string, unknown>;
     expect('pinEnabled' in settingsRec).toBe(false);
     expect('lockPastDays' in settingsRec).toBe(false);

@@ -5,16 +5,21 @@ import type {
   CashBookHead,
   CashBookSummary,
   DashboardSummary,
+  Employee,
+  ExtraItem,
   LedgerDatabase,
   Paise,
   Party,
   PartyBill,
+  PartyBillExtraLine,
   PartyBillLine,
   PaymentEntry,
+  ProfitSummary,
   Publication,
   PurchaseRow,
   RateRule,
   ReturnEntry,
+  SalarySheetRow,
   StockRow,
   StockSummary,
   SupplyEntry,
@@ -112,6 +117,7 @@ export function computeStockSummary(
   const rows: StockRow[] = activePubs.map((pub) => {
     const { rule, isWeekdayOverride } = resolveRateRule(pub.id, date, rateRules);
     const ratePaise = rule?.ratePaise ?? 0;
+    const purchaseRatePaise = rule?.purchaseRatePaise ?? ratePaise;
     const isRateConfirmed = Boolean(pub.rateConfirmed && rule?.isConfirmed);
 
     const receivedQty = purchases
@@ -149,6 +155,7 @@ export function computeStockSummary(
 
     return {
       publication: pub,
+      purchaseRatePaise,
       ratePaise,
       rateRule: rule,
       isRateConfirmed,
@@ -190,7 +197,8 @@ export function computePartyBillForDate(
   returns: ReturnEntry[],
   payments: PaymentEntry[],
   rateRules: RateRule[],
-  settings: AgencySettings
+  settings: AgencySettings,
+  extras: ExtraItem[] = []
 ): PartyBill {
   const sortedPubs = [...publications].sort((a, b) => a.sortOrder - b.sortOrder);
   const supplyByPub = new Map<string, number>();
@@ -243,10 +251,26 @@ export function computePartyBillForDate(
     };
   });
 
+  const monthPrefix = date.slice(0, 7);
+  const extraLines: PartyBillExtraLine[] = extras
+    .filter((ex) => ex.active && ex.target === 'bill')
+    .filter((ex) => !ex.partyId || ex.partyId === party.id)
+    .filter((ex) => {
+      if (ex.frequency === 'one_time') return ex.date === date;
+      const startMonth = ex.date.slice(0, 7);
+      const targetDay = ex.date.slice(8, 10) || '01';
+      return monthPrefix >= startMonth && date.slice(8, 10) === targetDay;
+    })
+    .map((extra) => ({
+      extra,
+      amountPaise: extra.type === 'income' ? extra.amountPaise : -extra.amountPaise,
+    }));
+
+  const extrasTotalPaise = extraLines.reduce((s, l) => s + l.amountPaise, 0);
   const grossPaise = lines.reduce((s, l) => s + l.grossPaise, 0);
   const commissionPaise = lines.reduce((s, l) => s + l.commissionPaise, 0);
   const returnCreditPaise = lines.reduce((s, l) => s + l.returnCreditPaise, 0);
-  const netPaise = lines.reduce((s, l) => s + l.netPaise, 0);
+  const netPaise = lines.reduce((s, l) => s + l.netPaise, 0) + extrasTotalPaise;
 
   const dayPayments = payments.filter((p) => p.date === date && p.partyId === party.id);
   const paidPaise = dayPayments.reduce((s, p) => s + (p.amountPaise || 0), 0);
@@ -258,6 +282,8 @@ export function computePartyBillForDate(
     party,
     date,
     lines,
+    extraLines,
+    extrasTotalPaise,
     totalSuppliedQty: lines.reduce((s, l) => s + l.suppliedQty, 0),
     totalReturnedQty: lines.reduce((s, l) => s + l.returnedQty, 0),
     grossPaise,
@@ -300,6 +326,18 @@ export function computePartyBalanceBeforeDate(
       activeDates.add(p.date);
     }
   }
+  for (const ex of db.extras ?? []) {
+    if (
+      ex.active &&
+      ex.target === 'bill' &&
+      (!ex.partyId || ex.partyId === party.id) &&
+      ex.frequency === 'one_time' &&
+      ex.date >= party.openingBalanceDate &&
+      ex.date < targetDate
+    ) {
+      activeDates.add(ex.date);
+    }
+  }
 
   let running = party.openingBalancePaise;
   const sortedDates = [...activeDates].sort();
@@ -313,7 +351,8 @@ export function computePartyBalanceBeforeDate(
       db.returns,
       db.payments,
       db.rateRules,
-      db.settings
+      db.settings,
+      db.extras ?? []
     );
     running = bill.newBalancePaise;
   }
@@ -331,7 +370,8 @@ export function computePartyBill(party: Party, date: string, db: LedgerDatabase)
     db.returns,
     db.payments,
     db.rateRules,
-    db.settings
+    db.settings,
+    db.extras ?? []
   );
 }
 
@@ -392,7 +432,8 @@ export function computePartyStatement(
       db.returns,
       db.payments,
       db.rateRules,
-      db.settings
+      db.settings,
+      db.extras ?? []
     );
     running = bill.newBalancePaise;
     rows.push({
@@ -553,6 +594,7 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
     const entry = db.purchases.find((p) => p.date === date && p.publicationId === pub.id);
     const { rule } = resolveRateRule(pub.id, date, db.rateRules);
     const ratePaise = rule?.ratePaise ?? 0;
+    const purchaseRatePaise = rule?.purchaseRatePaise ?? ratePaise;
     const receivedQty = entry?.quantity ?? 0;
 
     const computedSuppliedQty = db.supplies
@@ -570,6 +612,7 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
 
     return {
       publication: pub,
+      purchaseRatePaise,
       ratePaise,
       rateRule: rule,
       receivedQty,
@@ -579,7 +622,7 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
       computedBalanceQty,
       balanceQty,
       isBalanceEdited,
-      purchaseValuePaise: lineTotalPaise(receivedQty, ratePaise),
+      purchaseValuePaise: lineTotalPaise(receivedQty, purchaseRatePaise),
     };
   });
 }
@@ -629,4 +672,229 @@ export function findPreviousPurchaseDate(date: string, db: LedgerDatabase): stri
     .filter((d) => d < date)
     .sort();
   return dates.length > 0 ? dates[dates.length - 1] : null;
+}
+
+/** Count calendar days in a YYYY-MM month. */
+export function getDaysInMonth(monthISO: string): number {
+  const [y, m] = monthISO.split('-').map((n) => parseInt(n, 10));
+  if (!y || !m) return 30;
+  return new Date(y, m, 0).getDate();
+}
+
+/** List YYYY-MM months touched by [fromDate, toDate] inclusive. */
+export function listMonthsInRange(fromDate: string, toDate: string): string[] {
+  const months: string[] = [];
+  const [sy, sm] = fromDate.slice(0, 7).split('-').map((n) => parseInt(n, 10));
+  const [ey, em] = toDate.slice(0, 7).split('-').map((n) => parseInt(n, 10));
+  if (!sy || !sm || !ey || !em) return [];
+  let y = sy;
+  let m = sm;
+  while (y < ey || (y === ey && m <= em)) {
+    months.push(`${y}-${String(m).padStart(2, '0')}`);
+    m += 1;
+    if (m > 12) {
+      m = 1;
+      y += 1;
+    }
+    if (months.length > 120) break;
+  }
+  return months;
+}
+
+/**
+ * Compute monthly salary sheet for YYYY-MM:
+ * - Monthly: baseSalary - advances (- absence deduction if settings.deductAbsenceFromSalary)
+ * - Daily: presentDays * dailyWage - advances
+ */
+export function computeSalarySheet(monthISO: string, db: LedgerDatabase): SalarySheetRow[] {
+  const daysInMonth = getDaysInMonth(monthISO);
+  const employees = (db.employees ?? []).filter((e) => e.active);
+
+  return employees.map((employee: Employee) => {
+    const monthAtt = (db.attendance ?? []).filter(
+      (a) => a.employeeId === employee.id && a.date.startsWith(monthISO)
+    );
+    const presentDays = monthAtt.filter((a) => a.status === 'present').length;
+    const absentDays = monthAtt.filter((a) => a.status === 'absent').length;
+
+    const advancesPaise = (db.salaryAdvances ?? [])
+      .filter((adv) => adv.employeeId === employee.id && adv.date.startsWith(monthISO))
+      .reduce((sum, adv) => sum + (adv.amountPaise || 0), 0);
+
+    let baseSalaryPaise = employee.salaryPaise || 0;
+    let absenceDeductionPaise = 0;
+
+    if (employee.salaryType === 'daily') {
+      baseSalaryPaise = lineTotalPaise(presentDays, employee.salaryPaise || 0);
+    } else if (db.settings.deductAbsenceFromSalary && absentDays > 0) {
+      absenceDeductionPaise = Math.round((employee.salaryPaise * absentDays) / daysInMonth);
+    }
+
+    const netPayablePaise = baseSalaryPaise - absenceDeductionPaise - advancesPaise;
+
+    return {
+      employee,
+      daysInMonth,
+      presentDays,
+      absentDays,
+      baseSalaryPaise,
+      absenceDeductionPaise,
+      advancesPaise,
+      netPayablePaise,
+    };
+  });
+}
+
+/** Compute collections grouped by assigned employee over [fromDate, toDate]. */
+export function computeEmployeeCollections(
+  fromDate: string,
+  toDate: string,
+  db: LedgerDatabase
+): Array<{ employeeId: string; employeeName: string; role: string; count: number; totalPaise: Paise }> {
+  const empById = new Map((db.employees ?? []).map((e) => [e.id, e]));
+  const partyById = new Map(db.parties.map((p) => [p.id, p]));
+  const buckets = new Map<
+    string,
+    { employeeId: string; employeeName: string; role: string; count: number; totalPaise: Paise }
+  >();
+
+  for (const emp of db.employees ?? []) {
+    if (!emp.active) continue;
+    buckets.set(emp.id, {
+      employeeId: emp.id,
+      employeeName: emp.name,
+      role: emp.role,
+      count: 0,
+      totalPaise: 0,
+    });
+  }
+
+  for (const pay of db.payments) {
+    if (pay.date < fromDate || pay.date > toDate) continue;
+    const party = partyById.get(pay.partyId);
+    const empId = party?.assignedEmployeeId ?? '__unassigned__';
+    const emp = empById.get(empId);
+    const existing = buckets.get(empId) ?? {
+      employeeId: empId,
+      employeeName: emp?.name ?? 'Unassigned',
+      role: emp?.role ?? '—',
+      count: 0,
+      totalPaise: 0,
+    };
+    existing.count += 1;
+    existing.totalPaise += pay.amountPaise || 0;
+    buckets.set(empId, existing);
+  }
+
+  return [...buckets.values()].sort((a, b) => b.totalPaise - a.totalPaise);
+}
+
+/** Compute Extras totals (one_time within [fromDate, toDate] + monthly across active months). */
+export function computeExtrasSummary(
+  fromDate: string,
+  toDate: string,
+  db: LedgerDatabase
+): {
+  items: Array<{ extra: ExtraItem; occurrences: number; totalPaise: Paise }>;
+  totalIncomePaise: Paise;
+  totalExpensePaise: Paise;
+} {
+  const months = listMonthsInRange(fromDate, toDate);
+  const items: Array<{ extra: ExtraItem; occurrences: number; totalPaise: Paise }> = [];
+  let totalIncomePaise = 0;
+  let totalExpensePaise = 0;
+
+  for (const extra of db.extras ?? []) {
+    if (!extra.active) continue;
+    let occurrences = 0;
+    if (extra.frequency === 'one_time') {
+      if (extra.date >= fromDate && extra.date <= toDate) occurrences = 1;
+    } else {
+      const startMonth = extra.date.slice(0, 7);
+      occurrences = months.filter((m) => m >= startMonth).length;
+    }
+    if (occurrences === 0) continue;
+    const totalPaise = lineTotalPaise(occurrences, extra.amountPaise || 0);
+    if (extra.type === 'income') totalIncomePaise += totalPaise;
+    else totalExpensePaise += totalPaise;
+    items.push({ extra, occurrences, totalPaise });
+  }
+
+  return { items, totalIncomePaise, totalExpensePaise };
+}
+
+/**
+ * Compute Profit Report over [fromDate, toDate]:
+ * Profit = Sales − Purchases − Salaries − Expenses + Extra Income
+ */
+export function computeProfitSummary(
+  fromDate: string,
+  toDate: string,
+  db: LedgerDatabase
+): ProfitSummary {
+  let salesPaise = 0;
+  const saleDates = new Set<string>();
+  for (const s of db.supplies) {
+    if (s.date >= fromDate && s.date <= toDate) saleDates.add(s.date);
+  }
+  for (const r of db.returns) {
+    if (r.date >= fromDate && r.date <= toDate) saleDates.add(r.date);
+  }
+  for (const party of db.parties) {
+    if (!party.active) continue;
+    for (const d of saleDates) {
+      const bill = computePartyBillForDate(
+        party,
+        d,
+        0,
+        db.publications,
+        db.supplies,
+        db.returns,
+        [],
+        db.rateRules,
+        db.settings,
+        []
+      );
+      salesPaise += bill.netPaise;
+    }
+  }
+
+  let purchasesPaise = 0;
+  for (const p of db.purchases) {
+    if (p.date < fromDate || p.date > toDate) continue;
+    const { rule } = resolveRateRule(p.publicationId, p.date, db.rateRules);
+    const unitPurchase = rule?.purchaseRatePaise ?? rule?.ratePaise ?? 0;
+    purchasesPaise += lineTotalPaise(p.quantity || 0, unitPurchase);
+  }
+
+  let salariesPaise = 0;
+  for (const monthISO of listMonthsInRange(fromDate, toDate)) {
+    const sheet = computeSalarySheet(monthISO, db);
+    salariesPaise += sheet.reduce(
+      (sum, r) => sum + Math.max(0, r.baseSalaryPaise - r.absenceDeductionPaise),
+      0
+    );
+  }
+
+  const cashExpensesPaise = db.cashEntries
+    .filter((c) => c.date >= fromDate && c.date <= toDate && c.type === 'expense')
+    .reduce((sum, c) => sum + (c.amountPaise || 0), 0);
+
+  const extrasSummary = computeExtrasSummary(fromDate, toDate, db);
+  const expensesPaise = cashExpensesPaise + extrasSummary.totalExpensePaise;
+  const extraIncomePaise = extrasSummary.totalIncomePaise;
+
+  const profitPaise =
+    salesPaise - purchasesPaise - salariesPaise - expensesPaise + extraIncomePaise;
+
+  return {
+    fromDate,
+    toDate,
+    salesPaise,
+    purchasesPaise,
+    salariesPaise,
+    expensesPaise,
+    extraIncomePaise,
+    profitPaise,
+  };
 }

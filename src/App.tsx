@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpen,
   CalendarDays,
@@ -9,10 +10,13 @@ import {
   ClipboardList,
   DatabaseBackup,
   Home,
+  LogOut,
   MoreHorizontal,
   Package,
   PackagePlus,
   Receipt,
+  Sparkles,
+  Users,
   Wallet,
   WifiOff,
   X,
@@ -21,48 +25,123 @@ import { formatDateIN, getWeekdayFromISO, shiftDateISO } from './domain/calculat
 import { getTodayISO } from './db/storage';
 import type { ScreenId } from './domain/types';
 import { STRINGS, weekdayLabel } from './i18n/strings';
-import { AppProvider, useApp } from './state/AppContext';
-import { ToastStack } from './components/ui';
+import { AppProvider, OWNER_ONLY_SCREENS, useApp } from './state/AppContext';
+import { Badge, Button, ToastStack } from './components/ui';
+import { AuthScreen } from './screens/AuthScreen';
+import { SetupWizardScreen } from './screens/SetupWizardScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { PurchaseScreen } from './screens/PurchaseScreen';
 import { SupplySheetScreen } from './screens/SupplySheetScreen';
 import { StockScreen } from './screens/StockScreen';
 import { PartyBillsScreen } from './screens/PartyBillsScreen';
 import { CashBookScreen } from './screens/CashBookScreen';
+import { EmployeesScreen } from './screens/EmployeesScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
 import { MastersScreen } from './screens/MastersScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
-const NAV_ITEMS: Array<{ id: ScreenId; icon: typeof Home; shortcut: string }> = [
-  { id: 'dashboard', icon: Home, shortcut: 'Alt+1' },
-  { id: 'purchase', icon: PackagePlus, shortcut: 'Alt+2' },
-  { id: 'supply', icon: ClipboardList, shortcut: 'Alt+3' },
-  { id: 'stock', icon: Package, shortcut: 'Alt+4' },
-  { id: 'bills', icon: Receipt, shortcut: 'Alt+5' },
-  { id: 'cashbook', icon: Wallet, shortcut: 'Alt+6' },
-  { id: 'reports', icon: BarChart3, shortcut: 'Alt+7' },
-  { id: 'masters', icon: BookOpen, shortcut: 'Alt+8' },
-  { id: 'backup', icon: DatabaseBackup, shortcut: 'Alt+9' },
+interface NavGroup {
+  label: string;
+  ownerOnly?: boolean;
+  items: Array<{ id: ScreenId; label: string; icon: typeof Home; ownerOnly?: boolean }>;
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Dashboard',
+    items: [{ id: 'dashboard', label: 'Dashboard', icon: Home }],
+  },
+  {
+    label: 'Daily Entry',
+    items: [
+      { id: 'purchase', label: 'Purchase', icon: PackagePlus },
+      { id: 'supply', label: 'Supply Sheet', icon: ClipboardList },
+      { id: 'stock', label: 'Stock', icon: Package },
+    ],
+  },
+  {
+    label: 'Billing',
+    items: [{ id: 'bills', label: 'Supply Bill', icon: Receipt }],
+  },
+  {
+    label: 'Cash Book',
+    items: [{ id: 'cashbook', label: 'Cash Book', icon: Wallet }],
+  },
+  {
+    label: 'Employees',
+    ownerOnly: true,
+    items: [{ id: 'employees', label: 'Employees', icon: Users, ownerOnly: true }],
+  },
+  {
+    label: 'Reports',
+    ownerOnly: true,
+    items: [{ id: 'reports', label: 'Reports', icon: BarChart3, ownerOnly: true }],
+  },
+  {
+    label: 'Setup',
+    ownerOnly: true,
+    items: [
+      { id: 'setup', label: 'Setup Wizard', icon: Sparkles, ownerOnly: true },
+      { id: 'masters', label: 'Masters', icon: BookOpen, ownerOnly: true },
+      { id: 'backup', label: 'Backup & Users', icon: DatabaseBackup, ownerOnly: true },
+    ],
+  },
 ];
 
-const MOBILE_PRIMARY_IDS: ScreenId[] = ['dashboard', 'purchase', 'supply', 'bills'];
+const MOBILE_PRIMARY: Array<{ id: ScreenId; label: string; icon: typeof Home }> = [
+  { id: 'dashboard', label: 'Dashboard', icon: Home },
+  { id: 'purchase', label: 'Purchase', icon: PackagePlus },
+  { id: 'supply', label: 'Supply', icon: ClipboardList },
+  { id: 'bills', label: 'Billing', icon: Receipt },
+];
 
 const AppShell: React.FC = () => {
   const {
     db,
+    currentUser,
+    isOwner,
+    isBackupDue,
     activeScreen,
     setActiveScreen,
     selectedDate,
     setSelectedDate,
     saveStatus,
+    logout,
   } = useApp();
 
   const [moreOpen, setMoreOpen] = useState(false);
+
+  // Login / Create Agency is the ONLY gate
+  if (!currentUser) {
+    return (
+      <>
+        <AuthScreen />
+        <ToastStack />
+      </>
+    );
+  }
+
+  // Fresh empty install launches the Setup Wizard automatically after creating the owner account
+  if (isOwner && !db.setupCompleted) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-app)] p-4 sm:p-6">
+        <SetupWizardScreen />
+        <ToastStack />
+      </div>
+    );
+  }
+
+  const visibleGroups = NAV_GROUPS.filter((g) => !g.ownerOnly || isOwner);
+  const allVisibleItems = visibleGroups.flatMap((g) => g.items);
 
   const weekday = weekdayLabel(getWeekdayFromISO(selectedDate));
   const todayISO = getTodayISO();
 
   const renderScreen = () => {
+    // Hard RBAC guard so Staff cannot open owner-only screens
+    if (!isOwner && OWNER_ONLY_SCREENS.has(activeScreen)) {
+      return <DashboardScreen />;
+    }
     switch (activeScreen) {
       case 'dashboard':
         return <DashboardScreen />;
@@ -76,8 +155,12 @@ const AppShell: React.FC = () => {
         return <PartyBillsScreen />;
       case 'cashbook':
         return <CashBookScreen />;
+      case 'employees':
+        return <EmployeesScreen />;
       case 'reports':
         return <ReportsScreen />;
+      case 'setup':
+        return <SetupWizardScreen />;
       case 'masters':
         return <MastersScreen />;
       case 'backup':
@@ -94,68 +177,79 @@ const AppShell: React.FC = () => {
     <div className="flex min-h-screen bg-[var(--bg-app)] text-[var(--ink-primary)]">
       {/* Desktop Left Sidebar */}
       <aside className="no-print hidden w-64 shrink-0 flex-col bg-[#1e3a8a] text-blue-50 lg:flex">
-        <div className="border-b border-white/10 px-5 py-5">
+        <div className="border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-base font-extrabold text-[#1e3a8a]">
               N
             </div>
             <div className="min-w-0">
               <div className="truncate text-base font-bold leading-tight text-white">
-                {STRINGS.appName}
+                {db.settings.agencyNameEn || STRINGS.appName}
               </div>
               <div className="truncate text-xs text-blue-200">
-                {db.settings.agencyNameEn || 'Offline Billing'}
+                {currentUser.displayName} ({currentUser.role})
               </div>
             </div>
           </div>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
-          {NAV_ITEMS.map(({ id, icon: Icon, shortcut }) => {
-            const active = activeScreen === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => navigate(id)}
-                className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-3.5 py-2.5 text-left text-base font-medium transition ${
-                  active
-                    ? 'bg-white font-bold text-[#1e3a8a] shadow-sm'
-                    : 'text-blue-100 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-3">
-                  <Icon className="h-5 w-5 shrink-0" />
-                  <span className="truncate">{STRINGS.nav[id]}</span>
-                </span>
-                <span
-                  className={`hidden text-[11px] xl:inline ${
-                    active ? 'text-[#1e3a8a]/60' : 'text-blue-200/50'
-                  }`}
-                >
-                  {shortcut}
-                </span>
-              </button>
-            );
-          })}
+        <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
+          {visibleGroups.map((group) => (
+            <div key={group.label}>
+              {group.items.length > 1 && (
+                <div className="mb-1 px-3 text-[11px] font-bold uppercase tracking-wider text-blue-200/70">
+                  {group.label}
+                </div>
+              )}
+              <div className="space-y-0.5">
+                {group.items.map(({ id, label, icon: Icon }) => {
+                  const active = activeScreen === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => navigate(id)}
+                      className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-3.5 py-2 text-left text-base font-medium transition ${
+                        active
+                          ? 'bg-white font-bold text-[#1e3a8a] shadow-sm'
+                          : 'text-blue-100 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-5 w-5 shrink-0" />
+                      <span className="truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </nav>
 
-        <div className="border-t border-white/10 px-5 py-3.5 text-xs text-blue-200">
+        <div className="space-y-2.5 border-t border-white/10 px-4 py-3.5 text-xs text-blue-200">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 font-semibold text-white">
               <WifiOff className="h-3.5 w-3.5 text-emerald-300" />
-              {STRINGS.offlineBadge}
+              Offline
             </span>
-            <span>INR (Paise)</span>
+            <Badge tone="primary" className="border-white/20 bg-white/15 text-white">
+              {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
+            </Badge>
           </div>
+          <button
+            type="button"
+            onClick={logout}
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm font-semibold text-white hover:bg-white/20"
+          >
+            <LogOut className="h-4 w-4" />
+            Logout
+          </button>
         </div>
       </aside>
 
-      {/* Main Content Area */}
+      {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Fixed Sticky Date Bar */}
-        <header className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-sm sm:px-6">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <header className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-sm sm:px-6">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] p-0.5">
               <button
                 type="button"
@@ -166,7 +260,7 @@ const AppShell: React.FC = () => {
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <label className="flex cursor-pointer items-center gap-2 px-2.5 text-base font-bold">
+              <label className="flex cursor-pointer items-center gap-2 px-2 text-base font-bold">
                 <CalendarDays className="hidden h-4 w-4 text-[var(--accent-primary)] sm:block" />
                 <input
                   type="date"
@@ -193,7 +287,7 @@ const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedDate(todayISO)}
-                className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-secondary)] hover:bg-white hover:text-[var(--accent-primary)]"
+                className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-secondary)] hover:bg-white"
               >
                 {STRINGS.today} ({formatDateIN(todayISO)})
               </button>
@@ -202,7 +296,7 @@ const AppShell: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
                 saveStatus === 'saved'
                   ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
                   : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
@@ -211,20 +305,37 @@ const AppShell: React.FC = () => {
               <Check className="h-3.5 w-3.5" />
               {saveStatus === 'saved' ? STRINGS.saved : STRINGS.saving}
             </span>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] lg:hidden"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Logout
+            </button>
           </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 pb-24 sm:p-6 lg:pb-8">
+          {isBackupDue && activeScreen !== 'backup' && (
+            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-2.5 text-sm text-[var(--accent-amber)]">
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Backup reminder: download a JSON backup file to keep your agency data safe.</span>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setActiveScreen('backup')}>
+                Backup Now
+              </Button>
+            </div>
+          )}
           {renderScreen()}
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tabs */}
       <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-white shadow-[0_-2px_10px_rgba(15,23,42,0.06)] lg:hidden">
         <div className="grid grid-cols-5">
-          {MOBILE_PRIMARY_IDS.map((id) => {
-            const item = NAV_ITEMS.find((n) => n.id === id)!;
-            const Icon = item.icon;
+          {MOBILE_PRIMARY.map(({ id, label, icon: Icon }) => {
             const active = activeScreen === id;
             return (
               <button
@@ -236,32 +347,28 @@ const AppShell: React.FC = () => {
                 }`}
               >
                 <Icon className="h-5 w-5" />
-                <span className="truncate">{STRINGS.nav[id]}</span>
+                <span className="truncate">{label}</span>
               </button>
             );
           })}
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
-            className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold ${
-              !MOBILE_PRIMARY_IDS.includes(activeScreen)
-                ? 'text-[var(--accent-primary)]'
-                : 'text-[var(--ink-muted)]'
-            }`}
+            className="flex cursor-pointer flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold text-[var(--ink-muted)]"
           >
             <MoreHorizontal className="h-5 w-5" />
-            <span>{STRINGS.more}</span>
+            <span>More</span>
           </button>
         </div>
       </nav>
 
-      {/* Mobile "More" Drawer */}
+      {/* Mobile More Sheet */}
       {moreOpen && (
         <div className="no-print fixed inset-0 z-40 flex items-end lg:hidden">
           <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMoreOpen(false)} />
           <div className="relative z-10 w-full rounded-t-2xl border-t border-[var(--border-ledger)] bg-white p-4 pb-8 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-base font-bold text-[var(--ink-primary)]">More Screens</span>
+              <span className="text-base font-bold">More</span>
               <button
                 type="button"
                 onClick={() => setMoreOpen(false)}
@@ -271,24 +378,23 @@ const AppShell: React.FC = () => {
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2">
-              {NAV_ITEMS.filter((n) => !MOBILE_PRIMARY_IDS.includes(n.id)).map(({ id, icon: Icon }) => {
-                const active = activeScreen === id;
-                return (
+              {allVisibleItems
+                .filter((item) => !MOBILE_PRIMARY.some((m) => m.id === item.id))
+                .map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => navigate(id)}
                     className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-3 text-left text-sm font-semibold ${
-                      active
+                      activeScreen === id
                         ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                         : 'border-[var(--border-ledger)] bg-[var(--bg-app)] text-[var(--ink-primary)]'
                     }`}
                   >
                     <Icon className="h-4 w-4 shrink-0" />
-                    <span>{STRINGS.nav[id]}</span>
+                    <span>{label}</span>
                   </button>
-                );
-              })}
+                ))}
             </div>
           </div>
         </div>

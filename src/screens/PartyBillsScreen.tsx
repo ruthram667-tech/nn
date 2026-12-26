@@ -24,6 +24,7 @@ import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
 export const PartyBillsScreen: React.FC = () => {
   const {
     db,
+    isOwner,
     selectedDate,
     addPayment,
     updatePayment,
@@ -467,6 +468,14 @@ export const PartyBillsScreen: React.FC = () => {
                         <span className="tabular-nums">−{formatINR(bill.returnCreditPaise)}</span>
                       </div>
                     )}
+                    {bill.extraLines.map((xl) => (
+                      <div key={xl.extra.id} className="flex justify-between">
+                        <span>{xl.extra.name}</span>
+                        <span className="tabular-nums">
+                          {xl.amountPaise >= 0 ? formatINR(xl.amountPaise) : `−${formatINR(-xl.amountPaise)}`}
+                        </span>
+                      </div>
+                    ))}
                     <div className="flex justify-between border-t border-dotted border-slate-400 pt-1 font-bold">
                       <span>Net Bill</span>
                       <span className="tabular-nums">{formatINR(bill.netPaise)}</span>
@@ -560,26 +569,31 @@ export const PartyBillsScreen: React.FC = () => {
                                 <span className="print-only tabular-nums">{formatQty(l.suppliedQty)}</span>
                               </td>
                               <td className="tabular-nums px-2 py-1.5 text-right">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="0.01"
-                                  value={l.ratePaise === 0 ? '' : paiseToRupeesInput(l.ratePaise)}
-                                  placeholder="0"
-                                  onFocus={(e) => e.target.select()}
-                                  onChange={(e) => {
-                                    const paise = rupeesToPaise(e.target.value);
-                                    upsertRateRule({
-                                      id: `rate-${l.publication.id}-${selectedDate}`,
-                                      publicationId: l.publication.id,
-                                      effectiveFrom: selectedDate,
-                                      weekday: null,
-                                      ratePaise: paise,
-                                      isConfirmed: true,
-                                    });
-                                  }}
-                                  className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-                                />
+                                {isOwner ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    value={l.ratePaise === 0 ? '' : paiseToRupeesInput(l.ratePaise)}
+                                    placeholder="0"
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const paise = rupeesToPaise(e.target.value);
+                                      upsertRateRule({
+                                        id: `rate-${l.publication.id}-${selectedDate}`,
+                                        publicationId: l.publication.id,
+                                        effectiveFrom: selectedDate,
+                                        weekday: null,
+                                        purchaseRatePaise: l.ratePaise,
+                                        ratePaise: paise,
+                                        isConfirmed: true,
+                                      });
+                                    }}
+                                    className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                                  />
+                                ) : (
+                                  <span className="no-print text-sm">{formatINR(l.ratePaise)}</span>
+                                )}
                                 <span className="print-only tabular-nums">{formatINR(l.ratePaise)}</span>
                               </td>
                               <td className="tabular-nums px-3 py-2 text-right font-medium">
@@ -647,6 +661,14 @@ export const PartyBillsScreen: React.FC = () => {
                           <span className="tabular-nums font-semibold">−{formatINR(bill.returnCreditPaise)}</span>
                         </div>
                       )}
+                      {bill.extraLines.map((xl) => (
+                        <div key={xl.extra.id} className="flex justify-between">
+                          <span className="text-[var(--ink-secondary)]">{xl.extra.name}</span>
+                          <span className="tabular-nums font-semibold">
+                            {xl.amountPaise >= 0 ? `+${formatINR(xl.amountPaise)}` : `−${formatINR(-xl.amountPaise)}`}
+                          </span>
+                        </div>
+                      ))}
                       <div className="flex justify-between border-t border-[var(--border-ledger)] pt-2 text-base font-bold text-[var(--accent-primary)]">
                         <span>{STRINGS.bills.netBill}</span>
                         <span className="tabular-nums">{formatINR(bill.netPaise)}</span>
