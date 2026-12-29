@@ -214,17 +214,17 @@ const AppShell: React.FC = () => {
   return (
     <div className="flex min-h-screen bg-[var(--bg-app)] text-[var(--ink-primary)]">
       {/* Desktop Left Sidebar */}
-      <aside className="no-print hidden w-64 shrink-0 flex-col bg-[#1e3a8a] text-blue-50 lg:flex">
-        <div className="border-b border-white/10 px-5 py-4">
+      <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] lg:flex">
+        <div className="border-b border-[var(--border-ledger)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-white text-base font-extrabold text-[#1e3a8a]">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-base font-extrabold text-[var(--ink-on-accent)]">
               N
             </div>
             <div className="min-w-0">
-              <div className="truncate text-base font-bold leading-tight text-white">
+              <div className="truncate text-base font-bold leading-tight text-[var(--ink-primary)]">
                 {db.settings.agencyNameEn || STRINGS.appName}
               </div>
-              <div className="truncate text-xs text-blue-200">
+              <div className="truncate text-xs text-[var(--ink-secondary)]">
                 {currentUser.displayName} ({currentUser.role})
               </div>
             </div>
@@ -235,7 +235,7 @@ const AppShell: React.FC = () => {
           {visibleGroups.map((group) => (
             <div key={group.label}>
               {group.items.length > 1 && (
-                <div className="mb-1 px-3 text-[11px] font-bold uppercase tracking-wider text-blue-200/70">
+                <div className="mb-1 px-3 text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   {group.label}
                 </div>
               )}
@@ -249,8 +249,8 @@ const AppShell: React.FC = () => {
                       onClick={() => navigate(id)}
                       className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-3.5 py-2 text-left text-base font-medium transition ${
                         active
-                          ? 'bg-white font-bold text-[#1e3a8a] shadow-sm'
-                          : 'text-blue-100 hover:bg-white/10 hover:text-white'
+                          ? 'bg-[var(--accent-primary)] font-bold text-[var(--ink-on-accent)] shadow-sm'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
                       <Icon className="h-5 w-5 shrink-0" />
@@ -263,20 +263,20 @@ const AppShell: React.FC = () => {
           ))}
         </nav>
 
-        <div className="space-y-2.5 border-t border-white/10 px-4 py-3.5 text-xs text-blue-200">
+        <div className="space-y-2.5 border-t border-[var(--border-ledger)] px-4 py-3.5 text-xs text-[var(--ink-secondary)]">
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-              <WifiOff className="h-3.5 w-3.5 text-emerald-300" />
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
+              <WifiOff className="h-3.5 w-3.5 text-[var(--accent-in)]" />
               Offline
             </span>
-            <Badge tone="primary" className="border-white/20 bg-white/15 text-white">
+            <Badge tone="primary">
               {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
             </Badge>
           </div>
           <button
             type="button"
             onClick={logout}
-            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm font-semibold text-white hover:bg-white/20"
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]"
           >
             <LogOut className="h-4 w-4" />
             Logout
@@ -294,7 +294,7 @@ const AppShell: React.FC = () => {
                 onClick={() => setSelectedDate(shiftDateISO(selectedDate, -1))}
                 title={STRINGS.prevDay}
                 aria-label={STRINGS.prevDay}
-                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-white hover:text-[var(--accent-primary)]"
+                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
@@ -315,7 +315,7 @@ const AppShell: React.FC = () => {
                 onClick={() => setSelectedDate(shiftDateISO(selectedDate, 1))}
                 title={STRINGS.nextDay}
                 aria-label={STRINGS.nextDay}
-                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-white hover:text-[var(--accent-primary)]"
+                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -325,7 +325,7 @@ const AppShell: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setSelectedDate(todayISO)}
-                className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-secondary)] hover:bg-white"
+                className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)]"
               >
                 {STRINGS.today} ({formatDateIN(todayISO)})
               </button>
@@ -397,7 +397,7 @@ const AppShell: React.FC = () => {
       </div>
 
       {/* Mobile Bottom Tabs */}
-      <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-white shadow-[0_-2px_10px_rgba(15,23,42,0.06)] lg:hidden">
+      <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_-4px_16px_rgba(0,0,0,0.45)] lg:hidden">
         <div className="grid grid-cols-5">
           {MOBILE_PRIMARY.map(({ id, label, icon: Icon }) => {
             const active = activeScreen === id;
@@ -429,8 +429,8 @@ const AppShell: React.FC = () => {
       {/* Mobile More Sheet */}
       {moreOpen && (
         <div className="no-print fixed inset-0 z-40 flex items-end lg:hidden">
-          <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMoreOpen(false)} />
-          <div className="relative z-10 w-full rounded-t-2xl border-t border-[var(--border-ledger)] bg-white p-4 pb-8 shadow-2xl">
+          <div className="fixed inset-0 bg-black/70" onClick={() => setMoreOpen(false)} />
+          <div className="relative z-10 w-full rounded-t-2xl border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] p-4 pb-8 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-base font-bold">More</span>
               <button

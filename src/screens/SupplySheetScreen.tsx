@@ -217,8 +217,8 @@ export const SupplySheetScreen: React.FC = () => {
                 onClick={() => setSelectedPubId(sheet.publication.id)}
                 className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-semibold transition ${
                   active
-                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
-                    : 'border-[var(--border-ledger)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
+                    : 'border-[var(--border-ledger)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
                 }`}
               >
                 <span>{pubLabel(sheet.publication)}</span>
@@ -229,7 +229,7 @@ export const SupplySheetScreen: React.FC = () => {
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                       active
-                        ? 'bg-white/25 text-white'
+                        ? 'bg-black/20 text-[var(--ink-on-accent)]'
                         : 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                     }`}
                   >
@@ -252,7 +252,7 @@ export const SupplySheetScreen: React.FC = () => {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search employees..."
-              className="w-60 rounded-lg border border-[var(--border-strong)] bg-white py-1.5 pl-9 pr-3 text-base"
+              className="w-60 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1.5 pl-9 pr-3 text-base"
             />
           </div>
           <span className="text-xs font-medium text-[var(--ink-muted)]">
@@ -317,7 +317,7 @@ export const SupplySheetScreen: React.FC = () => {
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {visibleRows.length === 0 ? (
                   <tr>
                     <td
@@ -371,7 +371,7 @@ export const SupplySheetScreen: React.FC = () => {
                               className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-bold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] ${
                                 draftKey(empId, 'supplied') in drafts && rowErrors[empId]
                                   ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                  : 'border-[var(--border-strong)] bg-white text-[var(--ink-primary)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
                               }`}
                             />
                             <span className="print-only tabular-nums font-bold">
@@ -406,7 +406,7 @@ export const SupplySheetScreen: React.FC = () => {
                               className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-semibold focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] ${
                                 draftKey(empId, 'return') in drafts && rowErrors[empId]
                                   ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                  : 'border-[var(--border-strong)] bg-white text-[var(--accent-due)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--accent-due)]'
                               }`}
                             />
                             <span className="print-only tabular-nums font-semibold text-[var(--accent-due)]">

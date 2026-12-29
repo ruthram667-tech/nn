@@ -164,10 +164,10 @@ export const SetupWizardScreen: React.FC = () => {
               onClick={() => setStep(s.id)}
               className={`flex cursor-pointer flex-col items-center gap-1 rounded-xl border px-2 py-3 text-center text-xs font-semibold transition sm:text-sm ${
                 active
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white shadow-sm'
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)] shadow-sm'
                   : done
                   ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
-                  : 'border-[var(--border-ledger)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
+                  : 'border-[var(--border-ledger)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
               }`}
             >
               <span className="flex items-center gap-1">
@@ -202,14 +202,14 @@ export const SetupWizardScreen: React.FC = () => {
                 value={pubName}
                 onChange={(e) => setPubName(e.target.value)}
                 placeholder="Newspaper name (English or Tamil)"
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base sm:col-span-6"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-base sm:col-span-6"
               />
               <input
                 type="text"
                 value={pubShort}
                 onChange={(e) => setPubShort(e.target.value)}
                 placeholder="Short code"
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-base sm:col-span-3"
               />
               <div className="flex gap-1.5 sm:col-span-3">
                 <Button type="submit" variant="primary" className="flex-1">
@@ -368,7 +368,7 @@ export const SetupWizardScreen: React.FC = () => {
                   <select
                     value={selectedRatePub}
                     onChange={(e) => setRatePubId(e.target.value)}
-                    className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
                   >
                     {db.publications.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -384,7 +384,7 @@ export const SetupWizardScreen: React.FC = () => {
                     value={buyRate}
                     onChange={(e) => setBuyRate(e.target.value)}
                     placeholder="Buy ₹"
-                    className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base sm:col-span-2"
+                    className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-right text-base sm:col-span-2"
                   />
                   <input
                     type="number"
@@ -394,18 +394,18 @@ export const SetupWizardScreen: React.FC = () => {
                     value={sellRate}
                     onChange={(e) => setSellRate(e.target.value)}
                     placeholder="Sell ₹"
-                    className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base sm:col-span-2"
+                    className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-right text-base sm:col-span-2"
                   />
                   <input
                     type="date"
                     value={rateDate}
                     onChange={(e) => setRateDate(e.target.value)}
-                    className="rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-sm sm:col-span-3"
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-2 text-sm sm:col-span-3"
                   />
                   <select
                     value={rateWeekday}
                     onChange={(e) => setRateWeekday(e.target.value)}
-                    className="rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-sm sm:col-span-2"
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-2 text-sm sm:col-span-2"
                   >
                     <option value="all">All Days</option>
                     {([0, 1, 2, 3, 4, 5, 6] as WeekdayIndex[]).map((w) => (
@@ -419,7 +419,7 @@ export const SetupWizardScreen: React.FC = () => {
                     value={rateLabel}
                     onChange={(e) => setRateLabel(e.target.value)}
                     placeholder="Optional label (e.g. Sunday Supplement)"
-                    className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-8"
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm sm:col-span-8"
                   />
                   <div className="flex gap-1.5 sm:col-span-4">
                     <Button type="submit" variant="primary" className="flex-1">
@@ -544,19 +544,19 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Employee name *"
                 value={empName}
                 onChange={(e) => setEmpName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-4"
               />
               <input
                 type="text"
                 placeholder="Phone"
                 value={empPhone}
                 onChange={(e) => setEmpPhone(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <select
                 value={empRole}
                 onChange={(e) => setEmpRole(e.target.value as EmployeeRole)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base sm:col-span-2"
               >
                 <option value="delivery">Delivery</option>
                 <option value="collection">Collection</option>
@@ -567,12 +567,12 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Line / Area"
                 value={empArea}
                 onChange={(e) => setEmpArea(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <select
                 value={empSalaryType}
                 onChange={(e) => setEmpSalaryType(e.target.value as SalaryType)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base sm:col-span-3"
               >
                 <option value="monthly">Monthly Salary</option>
                 <option value="daily">Daily Wage</option>
@@ -584,13 +584,13 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Salary ₹"
                 value={empSalary}
                 onChange={(e) => setEmpSalary(e.target.value)}
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base sm:col-span-3"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base sm:col-span-3"
               />
               <input
                 type="date"
                 value={empJoinDate}
                 onChange={(e) => setEmpJoinDate(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-3"
               />
               <Button type="submit" variant="primary" className="sm:col-span-3">
                 <Plus className="h-4 w-4" />
@@ -679,26 +679,26 @@ export const SetupWizardScreen: React.FC = () => {
                   placeholder="Customer / Party name *"
                   value={partyName}
                   onChange={(e) => setPartyName(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-4"
                 />
                 <input
                   type="text"
                   placeholder="Phone"
                   value={partyPhone}
                   onChange={(e) => setPartyPhone(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
                 />
                 <input
                   type="text"
                   placeholder="Area"
                   value={partyArea}
                   onChange={(e) => setPartyArea(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
                 />
                 <select
                   value={partyEmpId}
                   onChange={(e) => setPartyEmpId(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
                 >
                   <option value="">Employee (opt)</option>
                   {db.employees.map((emp) => (
@@ -713,7 +713,7 @@ export const SetupWizardScreen: React.FC = () => {
                   placeholder="Opening ₹"
                   value={partyOpening}
                   onChange={(e) => setPartyOpening(e.target.value)}
-                  className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-right text-base sm:col-span-2"
+                  className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-right text-base sm:col-span-2"
                 />
               </div>
 
@@ -733,7 +733,7 @@ export const SetupWizardScreen: React.FC = () => {
                         onChange={(e) =>
                           setPartyQty((prev) => ({ ...prev, [pub.id]: e.target.value }))
                         }
-                        className="tabular-nums w-16 rounded border border-[var(--border-strong)] bg-white px-1.5 py-0.5 text-right font-bold"
+                        className="tabular-nums w-16 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-right font-bold"
                       />
                     </label>
                   ))}
@@ -829,7 +829,7 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Name (e.g. Delivery Charge)"
                 value={exName}
                 onChange={(e) => setExName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-4"
               />
               <input
                 type="number"
@@ -838,12 +838,12 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Amount ₹"
                 value={exAmount}
                 onChange={(e) => setExAmount(e.target.value)}
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base sm:col-span-2"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base sm:col-span-2"
               />
               <select
                 value={exType}
                 onChange={(e) => setExType(e.target.value as ExtraType)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="income">Income</option>
                 <option value="expense">Expense</option>
@@ -851,7 +851,7 @@ export const SetupWizardScreen: React.FC = () => {
               <select
                 value={exTarget}
                 onChange={(e) => setExTarget(e.target.value as ExtraTarget)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="bill">On Bill</option>
                 <option value="cashbook">Cash Book</option>
@@ -859,7 +859,7 @@ export const SetupWizardScreen: React.FC = () => {
               <select
                 value={exFreq}
                 onChange={(e) => setExFreq(e.target.value as ExtraFrequency)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="one_time">One-time</option>
                 <option value="monthly">Monthly</option>
@@ -868,7 +868,7 @@ export const SetupWizardScreen: React.FC = () => {
                 type="date"
                 value={exDate}
                 onChange={(e) => setExDate(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-3"
               />
               <Button type="submit" variant="primary" className="sm:col-span-3">
                 <Plus className="h-4 w-4" />

@@ -1,27 +1,32 @@
 @import "tailwindcss";
 
 :root {
-  --bg-app: #f6f8fb;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --border-ledger: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --ink-primary: #0f172a;
-  --ink-secondary: #475569;
-  --ink-muted: #64748b;
-  --accent-primary: #1e3a8a;
-  --accent-primary-hover: #172e6e;
-  --accent-soft: #eff6ff;
-  --accent-border: #bfdbfe;
-  --accent-in: #15803d;
-  --accent-in-soft: #f0fdf4;
-  --accent-in-border: #bbf7d0;
-  --accent-due: #b91c1c;
-  --accent-due-soft: #fef2f2;
-  --accent-due-border: #fecaca;
-  --accent-amber: #a16207;
-  --accent-amber-soft: #fefce8;
-  --accent-amber-border: #fde68a;
+  color-scheme: dark;
+  /* Black & Silver palette */
+  --bg-app: #0A0A0A;
+  --bg-surface: #18181B;
+  --bg-elevated: #1F1F23;
+  --bg-subtle: #121215;
+  --border-ledger: #3F3F46;
+  --border-strong: #52525B;
+  --ink-primary: #E4E4E7;
+  --ink-secondary: #A1A1AA;
+  --ink-muted: #8B8B95;
+  --ink-on-accent: #09090B;
+  --accent-primary: #C0C0C0;
+  --accent-primary-hover: #D4D4D8;
+  --accent-soft: #27272A;
+  --accent-border: #52525B;
+  /* Semantic dark-surface accents (muted emerald, crimson, amber — zero blue) */
+  --accent-in: #4ADE80;
+  --accent-in-soft: #10241A;
+  --accent-in-border: #1F5137;
+  --accent-due: #F87171;
+  --accent-due-soft: #2B1416;
+  --accent-due-border: #63272B;
+  --accent-amber: #FBBF24;
+  --accent-amber-soft: #281E0B;
+  --accent-amber-border: #5D4316;
   /* English UI first, Tamil font bundled offline as fallback for user-typed Tamil names */
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Tamil", "Nirmala UI", sans-serif;
 }
@@ -42,11 +47,22 @@ body {
   color: var(--ink-primary);
 }
 
+input,
+select,
+textarea {
+  color: var(--ink-primary);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--ink-muted);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle clean scrollbar */
+/* Dark brushed-silver scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -59,7 +75,7 @@ body {
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--ink-muted);
+  background: var(--accent-primary);
 }
 
 /* Clean spreadsheet numeric inputs */
@@ -72,7 +88,7 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
-/* Clear keyboard focus ring */
+/* Crisp metallic silver keyboard focus ring */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -87,16 +103,65 @@ a:focus-visible {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
-/* Print styles: A4 default & 80mm thermal receipt */
+/* On-screen 80mm thermal preview (dark charcoal; turns black-on-white when printed) */
+.thermal-preview-box {
+  width: 302px;
+  margin: 0 auto;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px dashed var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  padding: 14px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  border-radius: 8px;
+}
+
+.print-only {
+  display: none;
+}
+
+/* Print styles: strictly black on pure white for A4 bills, 80mm receipts, Supply Sheets & all 12 Reports */
 @media print {
   @page {
     size: A4 portrait;
     margin: 10mm;
   }
 
-  body {
-    background: #ffffff !important;
+  :root {
+    color-scheme: light !important;
+    --bg-app: #FFFFFF !important;
+    --bg-surface: #FFFFFF !important;
+    --bg-elevated: #FFFFFF !important;
+    --bg-subtle: #FFFFFF !important;
+    --border-ledger: #000000 !important;
+    --border-strong: #000000 !important;
+    --ink-primary: #000000 !important;
+    --ink-secondary: #000000 !important;
+    --ink-muted: #333333 !important;
+    --ink-on-accent: #000000 !important;
+    --accent-primary: #000000 !important;
+    --accent-soft: #FFFFFF !important;
+    --accent-border: #000000 !important;
+    --accent-in: #000000 !important;
+    --accent-in-soft: #FFFFFF !important;
+    --accent-in-border: #000000 !important;
+    --accent-due: #000000 !important;
+    --accent-due-soft: #FFFFFF !important;
+    --accent-due-border: #000000 !important;
+    --accent-amber: #000000 !important;
+    --accent-amber-soft: #FFFFFF !important;
+    --accent-amber-border: #000000 !important;
+  }
+
+  html,
+  body,
+  main,
+  .print-surface,
+  .print-surface * {
+    background: #FFFFFF !important;
     color: #000000 !important;
+    box-shadow: none !important;
   }
 
   .no-print {
@@ -108,11 +173,15 @@ a:focus-visible {
   }
 
   .print-surface {
-    box-shadow: none !important;
     border: none !important;
     padding: 0 !important;
     margin: 0 !important;
-    background: #ffffff !important;
+    border-radius: 0 !important;
+  }
+
+  .thermal-preview-box {
+    border: none !important;
+    border-radius: 0 !important;
   }
 
   body.print-thermal {
@@ -136,6 +205,11 @@ a:focus-visible {
     border-collapse: collapse !important;
   }
 
+  th,
+  td {
+    border-color: #000000 !important;
+  }
+
   thead {
     display: table-header-group;
   }
@@ -143,20 +217,4 @@ a:focus-visible {
   tr {
     break-inside: avoid;
   }
-}
-
-.print-only {
-  display: none;
-}
-
-/* On-screen 80mm thermal preview */
-.thermal-preview-box {
-  width: 302px;
-  margin: 0 auto;
-  background: #ffffff;
-  border: 1px dashed #94a3b8;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
-  padding: 14px 12px;
-  font-size: 13px;
-  line-height: 1.45;
 }

@@ -148,19 +148,19 @@ export const EmployeesScreen: React.FC = () => {
                 placeholder="Employee name *"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <input
                 type="text"
                 placeholder="Phone"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
               />
               <select
                 value={role}
                 onChange={(e) => setRole(e.target.value as EmployeeRole)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base sm:col-span-2"
               >
                 <option value="delivery">Delivery</option>
                 <option value="collection">Collection</option>
@@ -171,12 +171,12 @@ export const EmployeesScreen: React.FC = () => {
                 placeholder="Line / Area"
                 value={area}
                 onChange={(e) => setArea(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
               />
               <select
                 value={salaryType}
                 onChange={(e) => setSalaryType(e.target.value as SalaryType)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-3"
               >
                 <option value="monthly">Monthly Salary</option>
                 <option value="daily">Daily Wage</option>
@@ -188,13 +188,13 @@ export const EmployeesScreen: React.FC = () => {
                 placeholder="Salary ₹"
                 value={salary}
                 onChange={(e) => setSalary(e.target.value)}
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold sm:col-span-3"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold sm:col-span-3"
               />
               <input
                 type="date"
                 value={joiningDate}
                 onChange={(e) => setJoiningDate(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-3"
               />
               <div className="flex gap-2 sm:col-span-6">
                 <Button type="submit" variant="primary">
@@ -229,7 +229,7 @@ export const EmployeesScreen: React.FC = () => {
                       <th className="px-4 py-2.5 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                  <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                     {db.employees.map((emp) => (
                       <tr key={emp.id}>
                         <td className="px-4 py-2.5 font-semibold">{emp.name}</td>
@@ -307,7 +307,7 @@ export const EmployeesScreen: React.FC = () => {
               onAction={() => setTab('directory')}
             />
           ) : (
-            <div className="divide-y divide-[var(--border-ledger)] bg-white">
+            <div className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
               {activeEmployees.map((emp) => {
                 const status = attByEmp.get(emp.id);
                 return (
@@ -349,7 +349,7 @@ export const EmployeesScreen: React.FC = () => {
               <select
                 value={selectedAdvEmp}
                 onChange={(e) => setAdvEmpId(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-4"
               >
                 {activeEmployees.map((emp) => (
                   <option key={emp.id} value={emp.id}>
@@ -364,14 +364,14 @@ export const EmployeesScreen: React.FC = () => {
                 placeholder="Advance ₹"
                 value={advAmount}
                 onChange={(e) => setAdvAmount(e.target.value)}
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold sm:col-span-3"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold sm:col-span-3"
               />
               <input
                 type="text"
                 placeholder="Note (optional)"
                 value={advNote}
                 onChange={(e) => setAdvNote(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <Button type="submit" variant="primary" className="sm:col-span-2" disabled={!selectedAdvEmp}>
                 Add
@@ -393,7 +393,7 @@ export const EmployeesScreen: React.FC = () => {
                     <th className="w-12 px-2 py-2.5" />
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                   {db.salaryAdvances.map((adv) => {
                     const emp = db.employees.find((e) => e.id === adv.employeeId);
                     return (
@@ -436,7 +436,7 @@ export const EmployeesScreen: React.FC = () => {
                 type="month"
                 value={monthISO}
                 onChange={(e) => e.target.value && setMonthISO(e.target.value)}
-                className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1 text-sm"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-sm"
               />
             </label>
             <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
@@ -470,7 +470,7 @@ export const EmployeesScreen: React.FC = () => {
                     <th className="px-4 py-2.5 text-right">Net Payable</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                   {salarySheet.map((row) => (
                     <tr key={row.employee.id}>
                       <td className="px-4 py-2.5 font-semibold">{row.employee.name}</td>

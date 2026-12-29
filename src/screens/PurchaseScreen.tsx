@@ -317,7 +317,7 @@ export const PurchaseScreen: React.FC = () => {
                 value={newPaperName}
                 onChange={(e) => setNewPaperName(e.target.value)}
                 placeholder="e.g. Dinamalar"
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base"
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
               />
             </div>
             <div className="sm:col-span-3">
@@ -331,7 +331,7 @@ export const PurchaseScreen: React.FC = () => {
                 value={newPaperRate}
                 onChange={(e) => setNewPaperRate(e.target.value)}
                 placeholder="8"
-                className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold"
+                className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold"
               />
             </div>
             <div className="sm:col-span-2">
@@ -345,7 +345,7 @@ export const PurchaseScreen: React.FC = () => {
                 value={newPaperBuyRate}
                 onChange={(e) => setNewPaperBuyRate(e.target.value)}
                 placeholder="Optional"
-                className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base"
+                className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base"
               />
             </div>
             <div className="flex items-end gap-2 sm:col-span-2">
@@ -389,7 +389,7 @@ export const PurchaseScreen: React.FC = () => {
                   <th className="w-36 px-4 py-3 text-right">{STRINGS.purchase.salesAmount}</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {rows.map((row, rIdx) => {
                   const pubId = row.publication.id;
                   const errorMsg = rowErrors[pubId] ?? row.validationError;
@@ -424,7 +424,7 @@ export const PurchaseScreen: React.FC = () => {
                             className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-bold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] ${
                               draftKey(pubId, 'received') in drafts && rowErrors[pubId]
                                 ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                : 'border-[var(--border-strong)] bg-white text-[var(--ink-primary)]'
+                                : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
                             }`}
                           />
                           <span className="print-only tabular-nums font-bold">
@@ -462,7 +462,7 @@ export const PurchaseScreen: React.FC = () => {
                                   isConfirmed: true,
                                 });
                               }}
-                              className="tabular-nums no-print w-22 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-right text-base font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                              className="tabular-nums no-print w-22 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-right text-base font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
                             />
                           ) : (
                             <span className="tabular-nums no-print text-base font-semibold text-[var(--ink-secondary)]">
@@ -502,7 +502,7 @@ export const PurchaseScreen: React.FC = () => {
                                   ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
                                   : row.isSuppliedEdited
                                   ? 'border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] text-[var(--ink-primary)]'
-                                  : 'border-[var(--border-strong)] bg-white text-[var(--ink-primary)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
                               }`}
                             />
                             <span className="print-only tabular-nums">
@@ -550,7 +550,7 @@ export const PurchaseScreen: React.FC = () => {
                             className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] ${
                               draftKey(pubId, 'balance') in drafts && rowErrors[pubId]
                                 ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                : 'border-[var(--border-strong)] bg-white text-[var(--ink-primary)]'
+                                : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
                             }`}
                           />
                           <span className="print-only tabular-nums font-semibold">

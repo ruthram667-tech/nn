@@ -347,8 +347,8 @@ export const ReportsScreen: React.FC = () => {
             onClick={() => setReportId(id)}
             className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-semibold transition ${
               reportId === id
-                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
-                : 'border-[var(--border-ledger)] bg-white text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
+                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
+                : 'border-[var(--border-ledger)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]'
             }`}
           >
             {STRINGS.reports[id]}
@@ -365,7 +365,7 @@ export const ReportsScreen: React.FC = () => {
                 type="month"
                 value={monthISO}
                 onChange={(e) => e.target.value && setMonthISO(e.target.value)}
-                className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1"
               />
             </label>
           ) : (
@@ -376,7 +376,7 @@ export const ReportsScreen: React.FC = () => {
                   type="date"
                   value={fromDate}
                   onChange={(e) => setFromDate(e.target.value)}
-                  className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1"
                 />
               </label>
               <label className="flex items-center gap-1.5">
@@ -385,7 +385,7 @@ export const ReportsScreen: React.FC = () => {
                   type="date"
                   value={toDate}
                   onChange={(e) => setToDate(e.target.value)}
-                  className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1"
                 />
               </label>
             </>
@@ -396,7 +396,7 @@ export const ReportsScreen: React.FC = () => {
               <select
                 value={partyId}
                 onChange={(e) => setPartyId(e.target.value)}
-                className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1"
               >
                 {parties.map((p) => (
                   <option key={p.id} value={p.id}>

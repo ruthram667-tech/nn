@@ -269,13 +269,13 @@ export const PartyBillsScreen: React.FC = () => {
         subtitle="Customers only • Monthly billing with non-delivery skips, payments, extras, commission, A4 & 80mm print."
         actions={
           <>
-            <div className="no-print flex rounded-lg border border-[var(--border-strong)] bg-white p-0.5">
+            <div className="no-print flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode('monthly')}
                 className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
                   viewMode === 'monthly'
-                    ? 'bg-[var(--accent-primary)] text-white'
+                    ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
                     : 'text-[var(--ink-secondary)]'
                 }`}
               >
@@ -286,7 +286,7 @@ export const PartyBillsScreen: React.FC = () => {
                 onClick={() => setViewMode('daily')}
                 className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
                   viewMode === 'daily'
-                    ? 'bg-[var(--accent-primary)] text-white'
+                    ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
                     : 'text-[var(--ink-secondary)]'
                 }`}
               >
@@ -304,7 +304,7 @@ export const PartyBillsScreen: React.FC = () => {
                   }
                 }}
                 aria-label="Billing month"
-                className="no-print rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm font-semibold"
+                className="no-print rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm font-semibold"
               />
             )}
             <Button variant="primary" size="sm" onClick={() => setShowAddBill(true)}>
@@ -329,7 +329,7 @@ export const PartyBillsScreen: React.FC = () => {
 
       {/* Quick "+ Add" Daily Supply Bill Modal (Customers only) */}
       {showAddBill && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[1px]">
           <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[var(--border-ledger)] pb-3">
               <div>
@@ -361,7 +361,7 @@ export const PartyBillsScreen: React.FC = () => {
                   value={quickCustomerName}
                   onChange={(e) => setQuickCustomerName(e.target.value)}
                   placeholder="Enter customer name"
-                  className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base font-medium"
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2 text-base font-medium"
                 />
                 <datalist id="bill-customer-history">
                   {billableCustomers.map((c) => (
@@ -384,7 +384,7 @@ export const PartyBillsScreen: React.FC = () => {
                       <div
                         key={pub.id}
                         className={`flex items-center justify-between gap-3 px-3.5 py-2.5 ${
-                          checked ? 'bg-[var(--accent-soft)]/60' : 'bg-white'
+                          checked ? 'bg-[var(--accent-soft)]/60' : 'bg-[var(--bg-elevated)]'
                         }`}
                       >
                         <label className="flex flex-1 cursor-pointer items-center gap-3 text-base font-medium">
@@ -416,7 +416,7 @@ export const PartyBillsScreen: React.FC = () => {
                                 setQuickQty((prev) => ({ ...prev, [pub.id]: e.target.value }))
                               }
                               placeholder="Qty"
-                              className="tabular-nums w-20 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1 text-right text-base font-bold"
+                              className="tabular-nums w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-right text-base font-bold"
                             />
                             <span className="tabular-nums w-20 text-right text-sm font-semibold text-[var(--accent-primary)]">
                               {formatINR(lineTotalPaise(qty, ratePaise))}
@@ -474,7 +474,7 @@ export const PartyBillsScreen: React.FC = () => {
                   value={customerSearch}
                   onChange={(e) => setCustomerSearch(e.target.value)}
                   placeholder="Search customers..."
-                  className="w-full rounded-lg border border-[var(--border-strong)] bg-white py-1.5 pl-8 pr-2.5 text-sm"
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1.5 pl-8 pr-2.5 text-sm"
                 />
               </div>
             </div>
@@ -537,13 +537,13 @@ export const PartyBillsScreen: React.FC = () => {
           {activeParty && (viewMode === 'monthly' ? monthlyBill : dailyBill) && (
             <div className="space-y-4 lg:col-span-8">
               <div className="no-print flex flex-wrap items-center justify-between gap-2">
-                <div className="flex rounded-lg border border-[var(--border-strong)] bg-white p-0.5">
+                <div className="flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-0.5">
                   <button
                     type="button"
                     onClick={() => setPreviewMode('a4')}
                     className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
                       previewMode === 'a4'
-                        ? 'bg-[var(--accent-primary)] text-white'
+                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
                         : 'text-[var(--ink-secondary)]'
                     }`}
                   >
@@ -554,7 +554,7 @@ export const PartyBillsScreen: React.FC = () => {
                     onClick={() => setPreviewMode('thermal80')}
                     className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
                       previewMode === 'thermal80'
-                        ? 'bg-[var(--accent-primary)] text-white'
+                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
                         : 'text-[var(--ink-secondary)]'
                     }`}
                   >
@@ -574,7 +574,7 @@ export const PartyBillsScreen: React.FC = () => {
                       Show all newspapers
                     </label>
                   )}
-                  <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-ledger)] bg-white px-2.5 py-1 text-xs font-semibold">
+                  <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-2.5 py-1 text-xs font-semibold">
                     Comm %:
                     <input
                       type="number"
@@ -639,7 +639,7 @@ export const PartyBillsScreen: React.FC = () => {
                               ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
                               : hasPaperSkip
                               ? 'border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
-                              : 'border-[var(--border-ledger)] bg-white text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]'
+                              : 'border-[var(--border-ledger)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]'
                           } ${isSelectedCustom ? 'ring-1 ring-[var(--accent-primary)]' : ''}`}
                         >
                           {day}
@@ -659,7 +659,7 @@ export const PartyBillsScreen: React.FC = () => {
                         max={`${monthISO}-${String(monthlyBill.daysInMonth).padStart(2, '0')}`}
                         value={activeCustomizeDate}
                         onChange={(e) => e.target.value && setCustomizeSkipDay(e.target.value)}
-                        className="ml-2 rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-xs font-semibold"
+                        className="ml-2 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-xs font-semibold"
                       />
                     </label>
 
@@ -688,7 +688,7 @@ export const PartyBillsScreen: React.FC = () => {
                               className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
                                 isSkipped
                                   ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                  : 'border-[var(--border-ledger)] bg-[var(--bg-app)] text-[var(--ink-primary)] hover:bg-white'
+                                  : 'border-[var(--border-ledger)] bg-[var(--bg-app)] text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]'
                               }`}
                             >
                               {pubLabel(pub)} {isSkipped ? '(Skipped)' : '(Delivered)'}
@@ -705,15 +705,15 @@ export const PartyBillsScreen: React.FC = () => {
               {viewMode === 'monthly' && monthlyBill && (
                 previewMode === 'thermal80' ? (
                   <div className="print-surface thermal-preview-box thermal-receipt">
-                    <div className="border-b border-dashed border-slate-400 pb-2 text-center">
+                    <div className="border-b border-dashed border-[var(--border-strong)] pb-2 text-center">
                       <div className="text-sm font-bold">{db.settings.agencyNameEn}</div>
-                      <div className="text-[11px] text-slate-600">Monthly Newspaper Bill</div>
+                      <div className="text-[11px] text-[var(--ink-secondary)]">Monthly Newspaper Bill</div>
                       <div className="mt-1 text-[11px]">
                         {formatMonthLabel(monthISO)} • {partyLabel(monthlyBill.party)}
                       </div>
                     </div>
                     <table className="my-2 w-full text-[11px]">
-                      <thead className="border-b border-dashed border-slate-400">
+                      <thead className="border-b border-dashed border-[var(--border-strong)]">
                         <tr>
                           <th className="py-1 text-left">Paper</th>
                           <th className="py-1 text-right">Qty</th>
@@ -732,13 +732,13 @@ export const PartyBillsScreen: React.FC = () => {
                         ))}
                       </tbody>
                     </table>
-                    <div className="space-y-1 border-t border-dashed border-slate-400 pt-2 text-[11.5px]">
+                    <div className="space-y-1 border-t border-dashed border-[var(--border-strong)] pt-2 text-[11.5px]">
                       <div className="flex justify-between">
                         <span>Gross ({monthlyBill.totalBilledCopies} copies)</span>
                         <span className="tabular-nums">{formatINR(monthlyBill.grossPaise)}</span>
                       </div>
                       {monthlyBill.totalSkippedCopies > 0 && (
-                        <div className="flex justify-between text-slate-600">
+                        <div className="flex justify-between text-[var(--ink-secondary)]">
                           <span>Skipped ({monthlyBill.totalSkippedCopies} deducted)</span>
                           <span className="tabular-nums">−{formatINR(monthlyBill.skippedDeductionPaise)}</span>
                         </div>
@@ -755,7 +755,7 @@ export const PartyBillsScreen: React.FC = () => {
                           </span>
                         </div>
                       ))}
-                      <div className="flex justify-between border-t border-dotted border-slate-400 pt-1 font-bold">
+                      <div className="flex justify-between border-t border-dotted border-[var(--border-strong)] pt-1 font-bold">
                         <span>Net Bill</span>
                         <span className="tabular-nums">{formatINR(monthlyBill.netBillPaise)}</span>
                       </div>
@@ -771,12 +771,12 @@ export const PartyBillsScreen: React.FC = () => {
                         <span>Paid</span>
                         <span className="tabular-nums">−{formatINR(monthlyBill.paidPaise)}</span>
                       </div>
-                      <div className="flex justify-between border-t border-slate-800 pt-1 text-sm font-bold">
+                      <div className="flex justify-between border-t border-[var(--accent-primary)] pt-1 text-sm font-bold">
                         <span>Closing Balance</span>
                         <span className="tabular-nums">{formatINR(monthlyBill.closingBalancePaise)}</span>
                       </div>
                     </div>
-                    <div className="mt-3 border-t border-dashed border-slate-400 pt-1.5 text-center text-[10px] text-slate-500">
+                    <div className="mt-3 border-t border-dashed border-[var(--border-strong)] pt-1.5 text-center text-[10px] text-[var(--ink-muted)]">
                       Thank you!
                     </div>
                   </div>
@@ -894,7 +894,7 @@ export const PartyBillsScreen: React.FC = () => {
                           <span className="tabular-nums">{formatINR(monthlyBill.netBillPaise)}</span>
                         </div>
                       </div>
-                      <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-white p-4 text-sm">
+                      <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-elevated)] p-4 text-sm">
                         <div className="flex justify-between">
                           <span className="text-[var(--ink-secondary)]">{STRINGS.bills.oldBalance}</span>
                           <span className="tabular-nums font-semibold">{formatINR(monthlyBill.previousBalancePaise)}</span>
@@ -921,15 +921,15 @@ export const PartyBillsScreen: React.FC = () => {
               {viewMode === 'daily' && dailyBill && (
                 previewMode === 'thermal80' ? (
                   <div className="print-surface thermal-preview-box thermal-receipt">
-                    <div className="border-b border-dashed border-slate-400 pb-2 text-center">
+                    <div className="border-b border-dashed border-[var(--border-strong)] pb-2 text-center">
                       <div className="text-sm font-bold">{db.settings.agencyNameEn}</div>
-                      <div className="text-[11px] text-slate-600">{STRINGS.bills.receiptTitle}</div>
+                      <div className="text-[11px] text-[var(--ink-secondary)]">{STRINGS.bills.receiptTitle}</div>
                       <div className="tabular-nums mt-1 text-[11px]">
                         {formatDateIN(selectedDate)} • {partyLabel(dailyBill.party)}
                       </div>
                     </div>
                     <table className="my-2 w-full text-[11px]">
-                      <thead className="border-b border-dashed border-slate-400">
+                      <thead className="border-b border-dashed border-[var(--border-strong)]">
                         <tr>
                           <th className="py-1 text-left">Item</th>
                           <th className="py-1 text-right">Qty</th>
@@ -950,7 +950,7 @@ export const PartyBillsScreen: React.FC = () => {
                           ))}
                       </tbody>
                     </table>
-                    <div className="space-y-1 border-t border-dashed border-slate-400 pt-2 text-[11.5px]">
+                    <div className="space-y-1 border-t border-dashed border-[var(--border-strong)] pt-2 text-[11.5px]">
                       <div className="flex justify-between">
                         <span>Gross</span>
                         <span className="tabular-nums">{formatINR(dailyBill.grossPaise)}</span>
@@ -973,7 +973,7 @@ export const PartyBillsScreen: React.FC = () => {
                           </span>
                         </div>
                       ))}
-                      <div className="flex justify-between border-t border-dotted border-slate-400 pt-1 font-bold">
+                      <div className="flex justify-between border-t border-dotted border-[var(--border-strong)] pt-1 font-bold">
                         <span>Net Bill</span>
                         <span className="tabular-nums">{formatINR(dailyBill.netPaise)}</span>
                       </div>
@@ -989,12 +989,12 @@ export const PartyBillsScreen: React.FC = () => {
                         <span>Paid</span>
                         <span className="tabular-nums">−{formatINR(dailyBill.paidPaise)}</span>
                       </div>
-                      <div className="flex justify-between border-t border-slate-800 pt-1 text-sm font-bold">
+                      <div className="flex justify-between border-t border-[var(--accent-primary)] pt-1 text-sm font-bold">
                         <span>Closing Balance</span>
                         <span className="tabular-nums">{formatINR(dailyBill.newBalancePaise)}</span>
                       </div>
                     </div>
-                    <div className="mt-3 border-t border-dashed border-slate-400 pt-1.5 text-center text-[10px] text-slate-500">
+                    <div className="mt-3 border-t border-dashed border-[var(--border-strong)] pt-1.5 text-center text-[10px] text-[var(--ink-muted)]">
                       Thank you!
                     </div>
                   </div>
@@ -1061,7 +1061,7 @@ export const PartyBillsScreen: React.FC = () => {
                                         e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
                                       )
                                     }
-                                    className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                                    className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-1.5 py-1 text-right text-sm font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
                                   />
                                   <span className="print-only tabular-nums">{formatQty(l.suppliedQty)}</span>
                                 </td>
@@ -1086,7 +1086,7 @@ export const PartyBillsScreen: React.FC = () => {
                                           isConfirmed: true,
                                         });
                                       }}
-                                      className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                                      className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-1.5 py-1 text-right text-sm focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
                                     />
                                   ) : (
                                     <span className="no-print text-sm">{formatINR(l.ratePaise)}</span>
@@ -1120,7 +1120,7 @@ export const PartyBillsScreen: React.FC = () => {
                                         e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
                                       )
                                     }
-                                    className="tabular-nums no-print w-14 rounded border border-[var(--border-ledger)] bg-white px-1.5 py-1 text-right text-sm focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] disabled:opacity-40"
+                                    className="tabular-nums no-print w-14 rounded border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-1.5 py-1 text-right text-sm focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] disabled:opacity-40"
                                   />
                                   <span className="print-only tabular-nums">
                                     {l.returnedQty > 0 ? `${l.returnedQty} (−${formatINR(l.returnCreditPaise)})` : '—'}
@@ -1171,7 +1171,7 @@ export const PartyBillsScreen: React.FC = () => {
                           <span className="tabular-nums">{formatINR(dailyBill.netPaise)}</span>
                         </div>
                       </div>
-                      <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-white p-4 text-sm">
+                      <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-elevated)] p-4 text-sm">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[var(--ink-secondary)]">{STRINGS.bills.oldBalance}</span>
                           <span className="tabular-nums font-semibold">{formatINR(dailyBill.previousBalancePaise)}</span>
@@ -1210,7 +1210,7 @@ export const PartyBillsScreen: React.FC = () => {
                         type="date"
                         value={payDate}
                         onChange={(e) => e.target.value && setPayDate(e.target.value)}
-                        className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm font-semibold"
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm font-semibold"
                       />
                     </div>
                   )}
@@ -1225,7 +1225,7 @@ export const PartyBillsScreen: React.FC = () => {
                       value={payAmount}
                       onChange={(e) => setPayAmount(e.target.value)}
                       placeholder="0"
-                      className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-bold"
+                      className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-bold"
                     />
                   </div>
                   <div className={viewMode === 'monthly' ? 'sm:col-span-2' : 'sm:col-span-3'}>
@@ -1235,7 +1235,7 @@ export const PartyBillsScreen: React.FC = () => {
                     <select
                       value={payMode}
                       onChange={(e) => setPayMode(e.target.value as PaymentEntry['mode'])}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base"
                     >
                       <option value="cash">{STRINGS.bills.cash}</option>
                       <option value="upi">{STRINGS.bills.upi}</option>
@@ -1252,7 +1252,7 @@ export const PartyBillsScreen: React.FC = () => {
                       value={payNote}
                       onChange={(e) => setPayNote(e.target.value)}
                       placeholder="Optional note"
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
                     />
                   </div>
                   <div className="flex items-end gap-1.5 sm:col-span-2">

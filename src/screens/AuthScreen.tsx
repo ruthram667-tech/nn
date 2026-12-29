@@ -136,7 +136,7 @@ export const AuthScreen: React.FC = () => {
                 setCopied(true);
                 window.setTimeout(() => setCopied(false), 2000);
               }}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-white px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] hover:bg-blue-50"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--accent-border)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-soft)]"
             >
               {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copied ? 'Copied' : 'Copy'}
@@ -159,10 +159,10 @@ export const AuthScreen: React.FC = () => {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
       <Card className="w-full max-w-lg overflow-hidden shadow-xl">
-        <div className="bg-[#1e3a8a] px-6 py-5 text-white">
+        <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-6 py-5 text-[var(--ink-primary)]">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-lg font-extrabold text-[#1e3a8a]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-lg font-extrabold text-[var(--ink-on-accent)]">
                 N
               </div>
               <div>
@@ -173,7 +173,7 @@ export const AuthScreen: React.FC = () => {
                     ? 'Reset Owner Password'
                     : db.settings.agencyNameEn || 'Newspaper Ledger'}
                 </h1>
-                <p className="text-xs text-blue-200">
+                <p className="text-xs text-[var(--ink-secondary)]">
                   {isFirstRun
                     ? hasExistingData
                       ? 'Your existing records will be kept intact'
@@ -182,8 +182,8 @@ export const AuthScreen: React.FC = () => {
                 </p>
               </div>
             </div>
-            <span className="inline-flex items-center gap-1 rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold">
-              <WifiOff className="h-3 w-3 text-emerald-300" />
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)]">
+              <WifiOff className="h-3 w-3 text-[var(--accent-in)]" />
               Offline
             </span>
           </div>
@@ -207,7 +207,7 @@ export const AuthScreen: React.FC = () => {
                     value={agencyName}
                     onChange={(e) => setAgencyName(e.target.value)}
                     placeholder="e.g. City News Agency"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                   />
                 </label>
                 <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
@@ -218,7 +218,7 @@ export const AuthScreen: React.FC = () => {
                     value={ownerName}
                     onChange={(e) => setOwnerName(e.target.value)}
                     placeholder="Your full name"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                   />
                 </label>
                 <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
@@ -228,7 +228,7 @@ export const AuthScreen: React.FC = () => {
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="Phone number"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                   />
                 </label>
                 <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
@@ -240,7 +240,7 @@ export const AuthScreen: React.FC = () => {
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="e.g. owner"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                   />
                 </label>
               </div>
@@ -252,7 +252,7 @@ export const AuthScreen: React.FC = () => {
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   placeholder="Shop address (optional)"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                 />
               </label>
 
@@ -267,7 +267,7 @@ export const AuthScreen: React.FC = () => {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="4+ characters"
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-white py-2 pl-3 pr-10 text-base font-normal text-[var(--ink-primary)]"
+                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2 pl-3 pr-10 text-base font-normal text-[var(--ink-primary)]"
                     />
                     <button
                       type="button"
@@ -288,7 +288,7 @@ export const AuthScreen: React.FC = () => {
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Repeat password"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                   />
                 </label>
               </div>
@@ -308,7 +308,7 @@ export const AuthScreen: React.FC = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="Enter username"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
                 />
               </label>
 
@@ -321,7 +321,7 @@ export const AuthScreen: React.FC = () => {
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter password"
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-white py-2.5 pl-3.5 pr-11 text-base font-normal text-[var(--ink-primary)]"
+                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-11 text-base font-normal text-[var(--ink-primary)]"
                   />
                   <button
                     type="button"
@@ -361,7 +361,7 @@ export const AuthScreen: React.FC = () => {
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="owner"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-normal"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal"
                 />
               </label>
               <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
@@ -371,7 +371,7 @@ export const AuthScreen: React.FC = () => {
                   value={recoveryInput}
                   onChange={(e) => setRecoveryInput(e.target.value)}
                   placeholder="XXXX-XXXX-XXXX-XXXX"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 font-mono text-base uppercase"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-base uppercase"
                 />
               </label>
               <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
@@ -381,7 +381,7 @@ export const AuthScreen: React.FC = () => {
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="4+ characters"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
                 />
               </label>
               <div className="flex gap-2">

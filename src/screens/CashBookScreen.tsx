@@ -258,12 +258,12 @@ export const CashBookScreen: React.FC = () => {
                 placeholder="Head name"
                 value={newHeadName}
                 onChange={(e) => setNewHeadName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-base sm:col-span-6"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-base sm:col-span-6"
               />
               <select
                 value={newHeadCategory}
                 onChange={(e) => setNewHeadCategory(e.target.value as CashBookHead['category'])}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm sm:col-span-4"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm sm:col-span-4"
               >
                 <option value="bank">Bank</option>
                 <option value="hand_loan">Hand Loan</option>
@@ -281,7 +281,7 @@ export const CashBookScreen: React.FC = () => {
               {db.cashHeads.map((h) => (
                 <div
                   key={h.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-white px-3 py-1 text-sm"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-3 py-1 text-sm"
                 >
                   <span className="font-semibold">{headLabel(h)}</span>
                   <button
@@ -320,7 +320,7 @@ export const CashBookScreen: React.FC = () => {
             <select
               value={type}
               onChange={(e) => setType(e.target.value as 'income' | 'expense')}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base font-semibold"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base font-semibold"
             >
               <option value="income">{STRINGS.cashbook.income}</option>
               <option value="expense">{STRINGS.cashbook.expense}</option>
@@ -337,7 +337,7 @@ export const CashBookScreen: React.FC = () => {
                 const h = headById.get(e.target.value);
                 if (h) setType(h.defaultType);
               }}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-base"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base"
             >
               {db.cashHeads
                 .filter((h) => h.active)
@@ -357,7 +357,7 @@ export const CashBookScreen: React.FC = () => {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Description..."
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
             />
           </div>
           <div className="sm:col-span-2">
@@ -371,7 +371,7 @@ export const CashBookScreen: React.FC = () => {
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               placeholder="0"
-              className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold"
+              className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold"
             />
           </div>
           <div className="flex items-end sm:col-span-2">
@@ -391,7 +391,7 @@ export const CashBookScreen: React.FC = () => {
               type="date"
               value={fromDate}
               onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-sm"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
             />
           </label>
           <label className="flex items-center gap-1.5">
@@ -400,13 +400,13 @@ export const CashBookScreen: React.FC = () => {
               type="date"
               value={toDate}
               onChange={(e) => setToDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-white px-2 py-1 text-sm"
+              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
             />
           </label>
           <select
             value={filterHeadId}
             onChange={(e) => setFilterHeadId(e.target.value)}
-            className="rounded-md border border-[var(--border-strong)] bg-white px-2.5 py-1 text-sm"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-sm"
           >
             <option value="all">{STRINGS.cashbook.allHeads}</option>
             {db.cashHeads.map((h) => (
@@ -435,7 +435,7 @@ export const CashBookScreen: React.FC = () => {
                   <th className="w-24 px-2 py-2.5" />
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {filteredEntries.map((entry) => {
                   const head = headById.get(entry.headId);
                   return (

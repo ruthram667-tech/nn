@@ -413,7 +413,7 @@ export const CustomersScreen: React.FC = () => {
                         <th className="px-3 py-2 text-left">Supplier</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                    <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                       {importPreview.ready.slice(0, 50).map((item, idx) => (
                         <tr key={idx}>
                           <td className="tabular-nums px-3 py-1.5 text-xs text-[var(--ink-muted)]">
@@ -518,7 +518,7 @@ export const CustomersScreen: React.FC = () => {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Customer name"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
@@ -528,7 +528,7 @@ export const CustomersScreen: React.FC = () => {
                   value={area}
                   onChange={(e) => setArea(e.target.value)}
                   placeholder="Street / Area"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
@@ -538,7 +538,7 @@ export const CustomersScreen: React.FC = () => {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="Optional"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
@@ -546,7 +546,7 @@ export const CustomersScreen: React.FC = () => {
                 <select
                   value={assignedEmployeeId}
                   onChange={(e) => setAssignedEmployeeId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm font-medium text-[var(--ink-primary)]"
                 >
                   <option value="">Unassigned</option>
                   {activeEmployees.map((emp) => (
@@ -565,7 +565,7 @@ export const CustomersScreen: React.FC = () => {
                   step="0.1"
                   value={commissionPct}
                   onChange={(e) => setCommissionPct(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-medium text-[var(--ink-primary)]"
+                  className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
@@ -575,7 +575,7 @@ export const CustomersScreen: React.FC = () => {
                   step="0.01"
                   value={openingBalance}
                   onChange={(e) => setOpeningBalance(e.target.value)}
-                  className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-medium text-[var(--ink-primary)]"
+                  className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
             </div>
@@ -623,7 +623,7 @@ export const CustomersScreen: React.FC = () => {
                                 [pub.id]: Math.max(1, parseInt(e.target.value, 10) || 1),
                               }))
                             }
-                            className="tabular-nums w-16 rounded border border-[var(--border-strong)] bg-white px-2 py-0.5 text-right text-sm font-bold"
+                            className="tabular-nums w-16 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-0.5 text-right text-sm font-bold"
                           />
                         )}
                       </div>
@@ -658,7 +658,7 @@ export const CustomersScreen: React.FC = () => {
                 setPage(1);
               }}
               placeholder="Search name, location, phone..."
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-white py-2 pl-9 pr-3 text-sm"
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm"
             />
           </div>
           <select
@@ -668,7 +668,7 @@ export const CustomersScreen: React.FC = () => {
               setPage(1);
             }}
             aria-label="Filter by location"
-            className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm lg:col-span-2"
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm lg:col-span-2"
           >
             <option value="all">All Locations</option>
             {areaOptions.map((a) => (
@@ -684,7 +684,7 @@ export const CustomersScreen: React.FC = () => {
               setPage(1);
             }}
             aria-label="Filter by supplier"
-            className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm lg:col-span-2"
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm lg:col-span-2"
           >
             <option value="all">All Suppliers</option>
             <option value="__unassigned__">Unassigned</option>
@@ -701,7 +701,7 @@ export const CustomersScreen: React.FC = () => {
               setPage(1);
             }}
             aria-label="Filter by newspaper"
-            className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm lg:col-span-2"
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm lg:col-span-2"
           >
             <option value="all">All Newspapers</option>
             {activePubs.map((pub) => (
@@ -718,7 +718,7 @@ export const CustomersScreen: React.FC = () => {
                 setPage(1);
               }}
               aria-label="Filter by status"
-              className="flex-1 rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-sm"
+              className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-2 text-sm"
             >
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
@@ -765,7 +765,7 @@ export const CustomersScreen: React.FC = () => {
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+                <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                   {pageRows.map((party) => {
                     const label = partyLabel(party);
                     const paperEntries = Object.entries(party.defaultQty ?? {}).filter(

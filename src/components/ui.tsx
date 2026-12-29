@@ -21,7 +21,7 @@ export const Card: React.FC<{
   className?: string;
 }> = ({ children, className = '' }) => (
   <div
-    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${className}`}
+    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_1px_3px_rgba(0,0,0,0.45)] ${className}`}
   >
     {children}
   </div>
@@ -49,7 +49,7 @@ export const StatCard: React.FC<{
   }[tone];
 
   return (
-    <div className="rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <div className="rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.45)]">
       <div className="flex items-start justify-between gap-3">
         <span className="text-sm font-semibold text-[var(--ink-secondary)]">{label}</span>
         {icon && <span className={`rounded-lg p-2 ${iconBg}`}>{icon}</span>}
@@ -91,14 +91,14 @@ export const Button: React.FC<
 > = ({ variant = 'secondary', size = 'md', className = '', type = 'button', ...rest }) => {
   const variants = {
     primary:
-      'bg-[var(--accent-primary)] text-white border border-transparent hover:bg-[var(--accent-primary-hover)] disabled:opacity-50',
+      'bg-[var(--accent-primary)] text-[var(--ink-on-accent)] border border-transparent hover:bg-[var(--accent-primary-hover)] disabled:opacity-45',
     secondary:
-      'bg-[var(--bg-surface)] text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-50',
+      'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--accent-soft)] disabled:opacity-45',
     danger:
-      'bg-[var(--accent-due)] text-white border border-transparent hover:bg-[#991b1b] disabled:opacity-50',
-    in: 'bg-[var(--accent-in)] text-white border border-transparent hover:bg-[#166534] disabled:opacity-50',
+      'bg-[var(--accent-due-soft)] text-[var(--accent-due)] border border-[var(--accent-due-border)] hover:bg-[#3d1a1d] disabled:opacity-45',
+    in: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)] border border-[var(--accent-in-border)] hover:bg-[#163425] disabled:opacity-45',
     ghost:
-      'bg-transparent text-[var(--ink-secondary)] border border-transparent hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-50',
+      'bg-transparent text-[var(--ink-secondary)] border border-transparent hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)] disabled:opacity-45',
   }[variant];
 
   const sizes = {
@@ -142,10 +142,10 @@ export const ToastStack: React.FC = () => {
     <div className="no-print fixed bottom-20 right-4 z-50 flex max-w-sm flex-col gap-2 lg:bottom-5">
       {toasts.map((t) => {
         const style = {
-          success: 'bg-[#15803d] text-white border-[#166534]',
-          warning: 'bg-[#a16207] text-white border-[#854d0e]',
-          danger: 'bg-[#b91c1c] text-white border-[#991b1b]',
-          info: 'bg-[#1e3a8a] text-white border-[#172e6e]',
+          success: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)] border-[var(--accent-in-border)]',
+          warning: 'bg-[var(--accent-amber-soft)] text-[var(--accent-amber)] border-[var(--accent-amber-border)]',
+          danger: 'bg-[var(--accent-due-soft)] text-[var(--accent-due)] border-[var(--accent-due-border)]',
+          info: 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]',
         }[t.tone];
         const Icon =
           t.tone === 'success' ? CheckCircle2 : t.tone === 'info' ? Info : AlertTriangle;
@@ -169,7 +169,7 @@ export const ToastStack: React.FC = () => {
                   t.onUndo?.();
                   dismissToast(t.id);
                 }}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold text-white hover:bg-white/30"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-current/25 bg-black/25 px-2.5 py-1 text-xs font-bold hover:bg-black/40"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Undo

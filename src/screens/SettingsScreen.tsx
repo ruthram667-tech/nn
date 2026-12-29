@@ -216,7 +216,7 @@ export const SettingsScreen: React.FC = () => {
             <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3 text-sm font-bold">
               Local Snapshot History ({backups.length})
             </div>
-            <div className="divide-y divide-[var(--border-ledger)] bg-white">
+            <div className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
               {backups.map((snap) => (
                 <div key={snap.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
                   <div>
@@ -286,7 +286,7 @@ export const SettingsScreen: React.FC = () => {
                 placeholder="Name (delivery charge, rent, fuel...)"
                 value={exName}
                 onChange={(e) => setExName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-4"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-4"
               />
               <input
                 type="number"
@@ -295,12 +295,12 @@ export const SettingsScreen: React.FC = () => {
                 placeholder="Amount ₹"
                 value={exAmount}
                 onChange={(e) => setExAmount(e.target.value)}
-                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-right text-base font-bold sm:col-span-2"
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold sm:col-span-2"
               />
               <select
                 value={exType}
                 onChange={(e) => setExType(e.target.value as ExtraType)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="income">Income</option>
                 <option value="expense">Expense</option>
@@ -308,7 +308,7 @@ export const SettingsScreen: React.FC = () => {
               <select
                 value={exTarget}
                 onChange={(e) => setExTarget(e.target.value as ExtraTarget)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="bill">On Bill</option>
                 <option value="cashbook">Cash Book</option>
@@ -316,7 +316,7 @@ export const SettingsScreen: React.FC = () => {
               <select
                 value={exFreq}
                 onChange={(e) => setExFreq(e.target.value as ExtraFrequency)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-2"
               >
                 <option value="one_time">One-time</option>
                 <option value="monthly">Monthly</option>
@@ -325,13 +325,13 @@ export const SettingsScreen: React.FC = () => {
                 type="date"
                 value={exDate}
                 onChange={(e) => setExDate(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-3"
               />
               {exTarget === 'bill' && (
                 <select
                   value={exPartyId}
                   onChange={(e) => setExPartyId(e.target.value)}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-2 text-sm sm:col-span-4"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm sm:col-span-4"
                 >
                   <option value="">All Billable Customers</option>
                   {db.parties.map((p) => (
@@ -352,7 +352,7 @@ export const SettingsScreen: React.FC = () => {
             {db.extras.length === 0 ? (
               <div className="p-8 text-center text-sm text-[var(--ink-muted)]">No extras added yet.</div>
             ) : (
-              <div className="divide-y divide-[var(--border-ledger)] bg-white">
+              <div className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {db.extras.map((ex) => (
                   <div key={ex.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
@@ -420,28 +420,28 @@ export const SettingsScreen: React.FC = () => {
                 placeholder="Full name"
                 value={staffName}
                 onChange={(e) => setStaffName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <input
                 type="text"
                 placeholder="Username *"
                 value={staffUsername}
                 onChange={(e) => setStaffUsername(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-3"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-3"
               />
               <input
                 type="text"
                 placeholder="Phone"
                 value={staffPhone}
                 onChange={(e) => setStaffPhone(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
               />
               <input
                 type="password"
                 placeholder="Password *"
                 value={staffPassword}
                 onChange={(e) => setStaffPassword(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base sm:col-span-2"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base sm:col-span-2"
               />
               <Button type="submit" variant="primary" className="sm:col-span-2">
                 Add Staff
@@ -449,7 +449,7 @@ export const SettingsScreen: React.FC = () => {
             </form>
           </Card>
 
-          <Card className="divide-y divide-[var(--border-ledger)] overflow-hidden bg-white">
+          <Card className="divide-y divide-[var(--border-ledger)] overflow-hidden bg-[var(--bg-surface)]">
             {db.users.map((u) => (
               <div key={u.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-sm">
                 <div className="flex items-center gap-2">
@@ -491,7 +491,7 @@ export const SettingsScreen: React.FC = () => {
                   type="text"
                   value={db.settings.agencyNameEn}
                   onChange={(e) => updateSettings({ agencyNameEn: e.target.value, agencyNameTa: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-sm font-semibold text-[var(--ink-secondary)]">
@@ -500,7 +500,7 @@ export const SettingsScreen: React.FC = () => {
                   type="text"
                   value={db.settings.ownerName}
                   onChange={(e) => updateSettings({ ownerName: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-sm font-semibold text-[var(--ink-secondary)]">
@@ -509,7 +509,7 @@ export const SettingsScreen: React.FC = () => {
                   type="text"
                   value={db.settings.phone}
                   onChange={(e) => updateSettings({ phone: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
               <label className="text-sm font-semibold text-[var(--ink-secondary)]">
@@ -518,7 +518,7 @@ export const SettingsScreen: React.FC = () => {
                   type="text"
                   value={db.settings.address}
                   onChange={(e) => updateSettings({ address: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
             </div>
@@ -529,7 +529,7 @@ export const SettingsScreen: React.FC = () => {
               <select
                 value={db.settings.billingCycle}
                 onChange={(e) => updateSettings({ billingCycle: e.target.value as BillingCycle })}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm font-semibold"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold"
               >
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
@@ -541,7 +541,7 @@ export const SettingsScreen: React.FC = () => {
                 <select
                   value={db.settings.returnMode}
                   onChange={(e) => updateSettings({ returnMode: e.target.value as ReturnMode })}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm font-semibold"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm font-semibold"
                 >
                   <option value="credit_and_restock">Credit & Restock</option>
                   <option value="credit_only">Credit Bill Only</option>
@@ -550,7 +550,7 @@ export const SettingsScreen: React.FC = () => {
                 <select
                   value={db.settings.returnCreditBasis}
                   onChange={(e) => updateSettings({ returnCreditBasis: e.target.value as ReturnCreditBasis })}
-                  className="rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-sm"
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm"
                 >
                   <option value="net_after_commission">Net After Commission</option>
                   <option value="gross_rate">Gross Rate</option>
@@ -561,7 +561,7 @@ export const SettingsScreen: React.FC = () => {
               <select
                 value={db.settings.commissionScope}
                 onChange={(e) => updateSettings({ commissionScope: e.target.value as CommissionScope })}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm font-semibold"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold"
               >
                 <option value="per_party">Per Party</option>
                 <option value="per_party_publication">Per Party x Newspaper</option>
@@ -582,14 +582,14 @@ export const SettingsScreen: React.FC = () => {
                 max={90}
                 value={db.settings.backupReminderDays}
                 onChange={(e) => updateSettings({ backupReminderDays: Math.max(1, parseInt(e.target.value, 10) || 7) })}
-                className="tabular-nums w-20 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-right text-sm font-bold"
+                className="tabular-nums w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-right text-sm font-bold"
               />
             </SettingRow>
             <SettingRow title="Default Printer Mode" desc="Default print format for bills and reports.">
               <select
                 value={db.settings.printerMode}
                 onChange={(e) => updateSettings({ printerMode: e.target.value as PrinterMode })}
-                className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-1.5 text-sm font-semibold"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold"
               >
                 <option value="a4">A4 Laser / Inkjet</option>
                 <option value="thermal80">80mm Thermal Receipt</option>
@@ -601,7 +601,7 @@ export const SettingsScreen: React.FC = () => {
                   type="number"
                   value={cashOpening}
                   onChange={(e) => setCashOpening(e.target.value)}
-                  className="tabular-nums w-28 rounded-lg border border-[var(--border-strong)] bg-white px-2.5 py-1.5 text-right text-sm font-bold"
+                  className="tabular-nums w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-right text-sm font-bold"
                 />
                 <Button size="sm" variant="secondary" onClick={() => updateSettings({ cashBookOpeningBalancePaise: rupeesToPaise(cashOpening) })}>
                   Save ({formatINR(db.settings.cashBookOpeningBalancePaise)})
@@ -628,7 +628,7 @@ export const SettingsScreen: React.FC = () => {
                   <th className="px-4 py-2.5 text-left">Summary</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[var(--border-ledger)] bg-white">
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {db.auditLogs.slice(0, 150).map((log) => (
                   <tr key={log.id}>
                     <td className="tabular-nums px-4 py-2 whitespace-nowrap text-xs text-[var(--ink-muted)]">
@@ -681,7 +681,7 @@ const SettingRow: React.FC<{ title: string; desc: string; children: React.ReactN
   desc,
   children,
 }) => (
-  <div className="flex flex-col gap-3 bg-white px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+  <div className="flex flex-col gap-3 bg-[var(--bg-surface)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
     <div className="max-w-lg">
       <div className="text-base font-bold text-[var(--ink-primary)]">{title}</div>
       <p className="mt-0.5 text-sm text-[var(--ink-secondary)]">{desc}</p>
