@@ -28,7 +28,11 @@ import {
   verifySecretPBKDF2,
 } from '../domain/auth';
 import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
-import { clampReturnQty } from '../domain/calculations';
+import {
+  clampReturnQty,
+  validateEmployeeSupplyRow,
+  validatePurchaseTally,
+} from '../domain/calculations';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
 import { clearAllStorage, getTodayISO } from '../db/storage';
@@ -99,12 +103,38 @@ interface AppContextValue {
   deleteUser: (userId: string) => void;
   completeSetup: () => void;
   // Purchase mutations
-  setPurchaseQty: (date: string, publicationId: string, quantity: number, note?: string) => void;
-  setPurchaseSuppliedOverride: (date: string, publicationId: string, value: number | null) => void;
-  setPurchaseBalanceOverride: (date: string, publicationId: string, value: number | null) => void;
+  setPurchaseQty: (
+    date: string,
+    publicationId: string,
+    quantity: number,
+    note?: string
+  ) => { ok: boolean; error?: string };
+  setPurchaseSuppliedOverride: (
+    date: string,
+    publicationId: string,
+    value: number | null
+  ) => { ok: boolean; error?: string };
+  setPurchaseBalanceOverride: (
+    date: string,
+    publicationId: string,
+    value: number | null
+  ) => { ok: boolean; error?: string };
   resetPurchaseOverrides: (date: string, publicationId: string) => void;
   copyPurchasesFromDate: (fromDate: string, toDate: string) => void;
-  // Supply & Return mutations
+  // Supply & Return mutations (Employee Supply Sheet + legacy customer helpers)
+  setEmployeeSupplyQty: (
+    date: string,
+    employeeId: string,
+    publicationId: string,
+    quantity: number
+  ) => { ok: boolean; error?: string };
+  setEmployeeReturnQty: (
+    date: string,
+    employeeId: string,
+    publicationId: string,
+    quantity: number
+  ) => { ok: boolean; error?: string };
+  clearDayEmployeeSupplies: (date: string) => void;
   setSupplyQty: (date: string, partyId: string, publicationId: string, quantity: number) => void;
   batchSetSupplies: (
     date: string,
@@ -780,6 +810,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [currentUser?.username, notify]);
 
   // ---------------- PURCHASE ----------------
+  const validatePurchasePatch = useCallback(
+    (
+      sourceDb: LedgerDatabase,
+      date: string,
+      publicationId: string,
+      patch: {
+        quantity?: number;
+        suppliedOverride?: number | null;
+        balanceOverride?: number | null;
+      }
+    ): { ok: true; nextQty: number; nextSuppliedOverride: number | null; nextBalanceOverride: number | null } | { ok: false; error: string } => {
+      const existing = sourceDb.purchases.find(
+        (p) => p.date === date && p.publicationId === publicationId
+      );
+      const nextQty = patch.quantity !== undefined ? patch.quantity : (existing?.quantity ?? 0);
+      const nextSuppliedOverride =
+        'suppliedOverride' in patch
+          ? patch.suppliedOverride ?? null
+          : (existing?.suppliedOverride ?? null);
+      const nextBalanceOverride =
+        'balanceOverride' in patch
+          ? patch.balanceOverride ?? null
+          : (existing?.balanceOverride ?? null);
+
+      const autoSupplied = (sourceDb.employeeSupplies ?? [])
+        .filter((s) => s.date === date && s.publicationId === publicationId)
+        .reduce((sum, s) => sum + (s.quantity || 0), 0);
+
+      const effectiveSupplied =
+        nextSuppliedOverride !== null ? nextSuppliedOverride : autoSupplied;
+      const effectiveBalance = nextBalanceOverride !== null ? nextBalanceOverride : 0;
+
+      const check = validatePurchaseTally({
+        receivedQty: nextQty,
+        suppliedQty: effectiveSupplied,
+        balanceQty: effectiveBalance,
+      });
+      if (!check.ok) return { ok: false, error: check.error };
+      return { ok: true, nextQty, nextSuppliedOverride, nextBalanceOverride };
+    },
+    []
+  );
+
   const upsertPurchaseRow = useCallback(
     (
       date: string,
@@ -790,10 +863,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         balanceOverride?: number | null;
         note?: string;
       },
-      summaryBuilder: (prevQty: number) => string
-    ) => {
+      summaryBuilder: (prevQty: number) => string,
+      options?: { skipValidation?: boolean }
+    ): { ok: boolean; error?: string } => {
+      if (!options?.skipValidation) {
+        const precheck = validatePurchasePatch(db, date, publicationId, patch);
+        if (!precheck.ok) return precheck;
+      }
+
       const now = new Date().toISOString();
       setDb((prev) => {
+        if (!options?.skipValidation) {
+          const recheck = validatePurchasePatch(prev, date, publicationId, patch);
+          if (!recheck.ok) return prev;
+        }
         const existing = prev.purchases.find(
           (p) => p.date === date && p.publicationId === publicationId
         );
@@ -811,7 +894,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'balanceOverride' in patch
             ? patch.balanceOverride === null || patch.balanceOverride === undefined
               ? null
-              : Math.trunc(patch.balanceOverride)
+              : Math.max(0, Math.trunc(patch.balanceOverride))
             : (existing?.balanceOverride ?? null);
         const nextNote = patch.note !== undefined ? patch.note : existing?.note;
 
@@ -851,18 +934,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }),
         };
       });
+      return { ok: true };
     },
-    [currentUser?.username]
+    [currentUser?.username, db, validatePurchasePatch]
   );
 
   const setPurchaseQty = useCallback(
     (date: string, publicationId: string, quantity: number, note?: string) => {
       const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
-      upsertPurchaseRow(
+      return upsertPurchaseRow(
         date,
         publicationId,
         { quantity, note },
-        (prevQty) => `Purchase received ${pubName} on ${date}: ${prevQty} -> ${Math.max(0, Math.trunc(quantity || 0))}`
+        (prevQty) => `Purchase received ${pubName} on ${date}: ${prevQty} -> ${quantity}`
       );
     },
     [db.publications, upsertPurchaseRow]
@@ -871,11 +955,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setPurchaseSuppliedOverride = useCallback(
     (date: string, publicationId: string, value: number | null) => {
       const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
-      upsertPurchaseRow(
+      return upsertPurchaseRow(
         date,
         publicationId,
         { suppliedOverride: value },
-        () => (value === null ? `Reset supplied override for ${pubName} on ${date}` : `Overrode supplied for ${pubName} on ${date}: ${value}`)
+        () =>
+          value === null
+            ? `Reset supplied override for ${pubName} on ${date}`
+            : `Overrode supplied for ${pubName} on ${date}: ${value}`
       );
     },
     [db.publications, upsertPurchaseRow]
@@ -884,11 +971,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setPurchaseBalanceOverride = useCallback(
     (date: string, publicationId: string, value: number | null) => {
       const pubName = db.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
-      upsertPurchaseRow(
+      return upsertPurchaseRow(
         date,
         publicationId,
         { balanceOverride: value },
-        () => (value === null ? `Reset balance override for ${pubName} on ${date}` : `Overrode balance for ${pubName} on ${date}: ${value}`)
+        () =>
+          value === null
+            ? `Reset balance override for ${pubName} on ${date}`
+            : `Overrode balance for ${pubName} on ${date}: ${value}`
       );
     },
     [db.publications, upsertPurchaseRow]
@@ -901,7 +991,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         date,
         publicationId,
         { suppliedOverride: null, balanceOverride: null },
-        () => `Reset overrides for ${pubName} on ${date}`
+        () => `Reset overrides for ${pubName} on ${date}`,
+        { skipValidation: true }
       );
     },
     [db.publications, upsertPurchaseRow]
@@ -1041,6 +1132,195 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     },
     [currentUser?.username]
+  );
+
+  // ---------------- EMPLOYEE SUPPLY SHEET (PHASE 4) ----------------
+  const setEmployeeSupplyQty = useCallback(
+    (
+      date: string,
+      employeeId: string,
+      publicationId: string,
+      quantity: number
+    ): { ok: boolean; error?: string } => {
+      const existingRet =
+        db.employeeReturns.find(
+          (r) => r.date === date && r.employeeId === employeeId && r.publicationId === publicationId
+        )?.quantity ?? 0;
+
+      const check = validateEmployeeSupplyRow({ suppliedQty: quantity, returnQty: existingRet });
+      if (!check.ok) {
+        return {
+          ok: false,
+          error:
+            Number.isInteger(quantity) && quantity >= 0 && quantity < existingRet
+              ? `Supplied (${quantity}) cannot be less than Return (${existingRet}). Reduce Return first.`
+              : check.error,
+        };
+      }
+
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const retQty =
+          prev.employeeReturns.find(
+            (r) => r.date === date && r.employeeId === employeeId && r.publicationId === publicationId
+          )?.quantity ?? 0;
+        if (!validateEmployeeSupplyRow({ suppliedQty: quantity, returnQty: retQty }).ok) {
+          return prev;
+        }
+        const existing = prev.employeeSupplies.find(
+          (s) => s.date === date && s.employeeId === employeeId && s.publicationId === publicationId
+        );
+        if ((existing?.quantity ?? 0) === quantity) return prev;
+
+        const emp = prev.employees.find((e) => e.id === employeeId);
+        const pub = prev.publications.find((p) => p.id === publicationId);
+        const retained = prev.employeeSupplies.filter(
+          (s) => !(s.date === date && s.employeeId === employeeId && s.publicationId === publicationId)
+        );
+        const employeeSupplies =
+          quantity === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('esup'),
+                  date,
+                  employeeId,
+                  publicationId,
+                  quantity,
+                  updatedAt: now,
+                },
+              ];
+
+        return {
+          ...prev,
+          updatedAt: now,
+          employeeSupplies,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'supply',
+            action: existing ? (quantity === 0 ? 'delete' : 'update') : 'create',
+            entityType: 'employee_supply',
+            entityId: `${date}:${employeeId}:${publicationId}`,
+            actor: currentUser?.username,
+            summary: `Employee supply ${emp?.name ?? employeeId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${quantity}`,
+          }),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser?.username, db.employeeReturns]
+  );
+
+  const setEmployeeReturnQty = useCallback(
+    (
+      date: string,
+      employeeId: string,
+      publicationId: string,
+      quantity: number
+    ): { ok: boolean; error?: string } => {
+      const existingSup =
+        db.employeeSupplies.find(
+          (s) => s.date === date && s.employeeId === employeeId && s.publicationId === publicationId
+        )?.quantity ?? 0;
+
+      const check = validateEmployeeSupplyRow({ suppliedQty: existingSup, returnQty: quantity });
+      if (!check.ok) {
+        return check;
+      }
+
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const supQty =
+          prev.employeeSupplies.find(
+            (s) => s.date === date && s.employeeId === employeeId && s.publicationId === publicationId
+          )?.quantity ?? 0;
+        if (!validateEmployeeSupplyRow({ suppliedQty: supQty, returnQty: quantity }).ok) {
+          return prev;
+        }
+        const existing = prev.employeeReturns.find(
+          (r) => r.date === date && r.employeeId === employeeId && r.publicationId === publicationId
+        );
+        if ((existing?.quantity ?? 0) === quantity) return prev;
+
+        const emp = prev.employees.find((e) => e.id === employeeId);
+        const pub = prev.publications.find((p) => p.id === publicationId);
+        const retained = prev.employeeReturns.filter(
+          (r) => !(r.date === date && r.employeeId === employeeId && r.publicationId === publicationId)
+        );
+        const employeeReturns =
+          quantity === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('eret'),
+                  date,
+                  employeeId,
+                  publicationId,
+                  quantity,
+                  updatedAt: now,
+                },
+              ];
+
+        return {
+          ...prev,
+          updatedAt: now,
+          employeeReturns,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'supply',
+            action: existing ? (quantity === 0 ? 'delete' : 'update') : 'create',
+            entityType: 'employee_return',
+            entityId: `${date}:${employeeId}:${publicationId}`,
+            actor: currentUser?.username,
+            summary: `Employee return ${emp?.name ?? employeeId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${quantity}`,
+          }),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser?.username, db.employeeSupplies]
+  );
+
+  const clearDayEmployeeSupplies = useCallback(
+    (date: string) => {
+      const removedSupplies = db.employeeSupplies.filter((s) => s.date === date);
+      const removedReturns = db.employeeReturns.filter((r) => r.date === date);
+      const removedCount = removedSupplies.length + removedReturns.length;
+      if (removedCount === 0) return;
+
+      mutateWithScopedUndo(
+        `Cleared ${removedSupplies.length} supply and ${removedReturns.length} return entries for ${date}`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          employeeSupplies: prev.employeeSupplies.filter((s) => s.date !== date),
+          employeeReturns: prev.employeeReturns.filter((r) => r.date !== date),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'supply',
+            action: 'delete',
+            entityType: 'employee_supply_batch',
+            entityId: date,
+            actor: currentUser?.username,
+            summary: `Cleared ${removedSupplies.length} employee supply and ${removedReturns.length} return entries on ${date}.`,
+          }),
+        }),
+        (prev) => ({
+          ...prev,
+          employeeSupplies: mergeMissingByKey(
+            prev.employeeSupplies,
+            removedSupplies,
+            (s) => `${s.date}|${s.employeeId}|${s.publicationId}`
+          ),
+          employeeReturns: mergeMissingByKey(
+            prev.employeeReturns,
+            removedReturns,
+            (r) => `${r.date}|${r.employeeId}|${r.publicationId}`
+          ),
+        }),
+        'warning'
+      );
+    },
+    [currentUser?.username, db.employeeReturns, db.employeeSupplies, mutateWithScopedUndo]
   );
 
   const clearDaySupplies = useCallback(
@@ -2406,6 +2686,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPurchaseBalanceOverride,
     resetPurchaseOverrides,
     copyPurchasesFromDate,
+    setEmployeeSupplyQty,
+    setEmployeeReturnQty,
+    clearDayEmployeeSupplies,
     setSupplyQty,
     batchSetSupplies,
     clearDaySupplies,

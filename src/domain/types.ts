@@ -347,10 +347,32 @@ export interface PurchaseRow {
   computedSuppliedQty: number;
   suppliedQty: number;
   isSuppliedEdited: boolean;
-  computedBalanceQty: number;
   balanceQty: number;
-  isBalanceEdited: boolean;
-  purchaseValuePaise: Paise;
+  salesQty: number;
+  salesAmountPaise: Paise;
+  isInvalid: boolean;
+  validationError: string | null;
+}
+
+export interface EmployeeSupplySheetRow {
+  employee: Employee;
+  suppliedQty: number;
+  returnQty: number;
+  salesQty: number;
+  isInvalid: boolean;
+  validationError: string | null;
+}
+
+export interface EmployeeSupplySheetSummary {
+  date: string;
+  publication: Publication;
+  ratePaise: Paise;
+  rows: EmployeeSupplySheetRow[];
+  totalEmployees: number;
+  totalSuppliedQty: number;
+  totalReturnQty: number;
+  netSuppliedBalanceQty: number;
+  salesAmountPaise: Paise;
 }
 
 export interface StockRow {

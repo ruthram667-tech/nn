@@ -6,6 +6,8 @@ import type {
   CashBookSummary,
   DashboardSummary,
   Employee,
+  EmployeeSupplySheetRow,
+  EmployeeSupplySheetSummary,
   ExtraItem,
   LedgerDatabase,
   Paise,
@@ -648,10 +650,75 @@ export function clampReturnQty(suppliedQty: number, returnQty: number): number {
   return Math.min(safeSupplied, safeReturn);
 }
 
+export type WholeNumberParseResult =
+  | { ok: true; value: number }
+  | { ok: false; error: string };
+
 /**
- * Compute Purchase screen rows for a date.
- * Balance defaults to Received - Supplied; manual suppliedOverride/balanceOverride
- * take precedence and are flagged as edited so they can be reset anytime.
+ * Strictly parse a whole number >= 0 from user text input.
+ * Rejects decimals, negative numbers, scientific notation, and non-digits.
+ */
+export function parseWholeNumberInput(raw: string): WholeNumberParseResult {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { ok: true, value: 0 };
+  if (trimmed.startsWith('-')) {
+    return { ok: false, error: 'Value cannot be negative. Enter a whole number (0 or more).' };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, error: 'Enter a whole number (0 or more, no decimals).' };
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    return { ok: false, error: 'Enter a valid whole number (0 or more).' };
+  }
+  return { ok: true, value };
+}
+
+export type PurchaseTallyValidation =
+  | { ok: true; salesQty: number }
+  | { ok: false; error: string };
+
+/**
+ * Enforce the strict Purchase tally invariant:
+ *   Received = Supplied + Sales + Balance
+ * All inputs must be whole numbers >= 0, and Supplied + Balance <= Received.
+ */
+export function validatePurchaseTally(params: {
+  receivedQty: number;
+  suppliedQty: number;
+  balanceQty: number;
+}): PurchaseTallyValidation {
+  const { receivedQty, suppliedQty, balanceQty } = params;
+  for (const [label, val] of [
+    ['Received', receivedQty],
+    ['Supplied', suppliedQty],
+    ['Balance', balanceQty],
+  ] as const) {
+    if (!Number.isFinite(val) || !Number.isInteger(val)) {
+      return { ok: false, error: `${label} must be a whole number.` };
+    }
+    if (val < 0) {
+      return { ok: false, error: `${label} cannot be negative.` };
+    }
+  }
+  const accounted = suppliedQty + balanceQty;
+  if (accounted > receivedQty) {
+    return {
+      ok: false,
+      error: `Supplied (${suppliedQty}) + Balance (${balanceQty}) = ${accounted} cannot exceed Received (${receivedQty}).`,
+    };
+  }
+  return { ok: true, salesQty: receivedQty - accounted };
+}
+
+/**
+ * Compute Purchase screen rows for a single date (strictly independent per date).
+ * - Tally formula: Received = Supplied + Sales + Balance
+ * - Supplied auto-populates from the Employee Supply Sheet (`db.employeeSupplies`) sum
+ *   for that date & newspaper, unless manually overridden via `suppliedOverride`.
+ * - Balance is user-entered and defaults to 0.
+ * - Sales = Received - Supplied - Balance (read-only).
+ * - Sales Amount = Sales × selling rate (never Supplied).
  */
 export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseRow[] {
   const activePubs = [...db.publications]
@@ -665,7 +732,7 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
     const purchaseRatePaise = rule?.purchaseRatePaise ?? ratePaise;
     const receivedQty = entry?.quantity ?? 0;
 
-    const computedSuppliedQty = db.supplies
+    const computedSuppliedQty = (db.employeeSupplies ?? [])
       .filter((s) => s.date === date && s.publicationId === pub.id)
       .reduce((sum, s) => sum + (s.quantity || 0), 0);
 
@@ -673,10 +740,14 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
       entry?.suppliedOverride !== null && entry?.suppliedOverride !== undefined;
     const suppliedQty = isSuppliedEdited ? (entry!.suppliedOverride as number) : computedSuppliedQty;
 
-    const computedBalanceQty = receivedQty - suppliedQty;
-    const isBalanceEdited =
-      entry?.balanceOverride !== null && entry?.balanceOverride !== undefined;
-    const balanceQty = isBalanceEdited ? (entry!.balanceOverride as number) : computedBalanceQty;
+    const balanceQty =
+      entry?.balanceOverride !== null && entry?.balanceOverride !== undefined
+        ? (entry.balanceOverride as number)
+        : 0;
+
+    const validation = validatePurchaseTally({ receivedQty, suppliedQty, balanceQty });
+    const salesQty = validation.ok ? validation.salesQty : 0;
+    const salesAmountPaise = validation.ok ? lineTotalPaise(salesQty, ratePaise) : 0;
 
     return {
       publication: pub,
@@ -687,10 +758,11 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
       computedSuppliedQty,
       suppliedQty,
       isSuppliedEdited,
-      computedBalanceQty,
       balanceQty,
-      isBalanceEdited,
-      purchaseValuePaise: lineTotalPaise(receivedQty, purchaseRatePaise),
+      salesQty,
+      salesAmountPaise,
+      isInvalid: !validation.ok,
+      validationError: validation.ok ? null : validation.error,
     };
   });
 }
@@ -724,6 +796,134 @@ export function computeDashboardSummary(date: string, db: LedgerDatabase): Dashb
     totalPaise,
     closingBalancePaise,
   };
+}
+
+export type EmployeeSupplyValidation =
+  | { ok: true; salesQty: number }
+  | { ok: false; error: string };
+
+/**
+ * Validate a single Employee Supply Sheet row:
+ * - Supplied and Return must be whole numbers >= 0.
+ * - Return cannot exceed Supplied.
+ * - Sales = Supplied - Return (read-only).
+ */
+export function validateEmployeeSupplyRow(params: {
+  suppliedQty: number;
+  returnQty: number;
+}): EmployeeSupplyValidation {
+  const { suppliedQty, returnQty } = params;
+  for (const [label, val] of [
+    ['Supplied', suppliedQty],
+    ['Return', returnQty],
+  ] as const) {
+    if (!Number.isFinite(val) || !Number.isInteger(val)) {
+      return { ok: false, error: `${label} must be a whole number.` };
+    }
+    if (val < 0) {
+      return { ok: false, error: `${label} cannot be negative.` };
+    }
+  }
+  if (returnQty > suppliedQty) {
+    return {
+      ok: false,
+      error: `Return (${returnQty}) cannot exceed Supplied (${suppliedQty}).`,
+    };
+  }
+  return { ok: true, salesQty: suppliedQty - returnQty };
+}
+
+/**
+ * Compute Employee Supply Sheet for a single date & newspaper.
+ * - Strictly Employees only (never customers/parties).
+ * - Includes active employees, PLUS inactive employees if they already have
+ *   Supplied > 0 or Return > 0 recorded on `date` for `publicationId`.
+ * - Reads strictly from `employeeSupplies` / `employeeReturns` (leaves legacy
+ *   customer `supplies` / `returns` untouched).
+ * - `Sales Amount = Net Supplied Balance × selling rate` is display-only
+ *   (never auto-posts to Cash Book and never alters Purchase Balance).
+ */
+export function computeEmployeeSupplySheet(
+  date: string,
+  publicationId: string,
+  db: LedgerDatabase
+): EmployeeSupplySheetSummary | null {
+  const publication = db.publications.find((p) => p.id === publicationId);
+  if (!publication) return null;
+
+  const { rule } = resolveRateRule(publication.id, date, db.rateRules);
+  const ratePaise = rule?.ratePaise ?? 0;
+
+  const suppliedByEmp = new Map<string, number>();
+  for (const entry of db.employeeSupplies ?? []) {
+    if (entry.date === date && entry.publicationId === publication.id) {
+      suppliedByEmp.set(entry.employeeId, (suppliedByEmp.get(entry.employeeId) ?? 0) + (entry.quantity || 0));
+    }
+  }
+
+  const returnByEmp = new Map<string, number>();
+  for (const entry of db.employeeReturns ?? []) {
+    if (entry.date === date && entry.publicationId === publication.id) {
+      returnByEmp.set(entry.employeeId, (returnByEmp.get(entry.employeeId) ?? 0) + (entry.quantity || 0));
+    }
+  }
+
+  const eligibleEmployees = (db.employees ?? [])
+    .filter((emp) => {
+      if (emp.active) return true;
+      const sup = suppliedByEmp.get(emp.id) ?? 0;
+      const ret = returnByEmp.get(emp.id) ?? 0;
+      return sup > 0 || ret > 0;
+    })
+    .sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+    });
+
+  const rows: EmployeeSupplySheetRow[] = eligibleEmployees.map((employee) => {
+    const suppliedQty = suppliedByEmp.get(employee.id) ?? 0;
+    const returnQty = returnByEmp.get(employee.id) ?? 0;
+    const validation = validateEmployeeSupplyRow({ suppliedQty, returnQty });
+    return {
+      employee,
+      suppliedQty,
+      returnQty,
+      salesQty: validation.ok ? validation.salesQty : 0,
+      isInvalid: !validation.ok,
+      validationError: validation.ok ? null : validation.error,
+    };
+  });
+
+  const totalEmployees = rows.filter((r) => r.suppliedQty > 0 || r.returnQty > 0).length;
+  const totalSuppliedQty = rows.reduce((sum, r) => sum + r.suppliedQty, 0);
+  const totalReturnQty = rows.reduce((sum, r) => sum + r.returnQty, 0);
+  const netSuppliedBalanceQty = totalSuppliedQty - totalReturnQty;
+  const salesAmountPaise = lineTotalPaise(Math.max(0, netSuppliedBalanceQty), ratePaise);
+
+  return {
+    date,
+    publication,
+    ratePaise,
+    rows,
+    totalEmployees,
+    totalSuppliedQty,
+    totalReturnQty,
+    netSuppliedBalanceQty,
+    salesAmountPaise,
+  };
+}
+
+/** Compute Employee Supply Sheets for all active publications on a given date. */
+export function computeEmployeeSupplySheetsForDate(
+  date: string,
+  db: LedgerDatabase
+): EmployeeSupplySheetSummary[] {
+  const activePubs = [...db.publications]
+    .filter((p) => p.active)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  return activePubs
+    .map((p) => computeEmployeeSupplySheet(date, p.id, db))
+    .filter((s): s is EmployeeSupplySheetSummary => s !== null);
 }
 
 /** Find the most recent date before `date` that has supply entries. */

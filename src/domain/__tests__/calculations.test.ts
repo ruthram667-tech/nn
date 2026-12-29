@@ -4,6 +4,7 @@ import {
   computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeDashboardSummary,
+  computeEmployeeSupplySheet,
   computePartyBalanceBeforeDate,
   computePartyBill,
   computePartyStatement,
@@ -12,7 +13,10 @@ import {
   computeSalarySheet,
   computeStockSummary,
   extraAppliesOnDate,
+  parseWholeNumberInput,
   resolveRateRule,
+  validateEmployeeSupplyRow,
+  validatePurchaseTally,
 } from '../calculations';
 import { createUserRecord, normalizeRecoveryCode, verifySecretPBKDF2 } from '../auth';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
@@ -466,34 +470,119 @@ describe('Integer paise math and configurable rules', () => {
     expect(clampReturnQty(8, -3)).toBe(0);
   });
 
-  it('handles Purchase balance and supplied overrides with edited flag and reset', () => {
-    const db = createTestLedgerFixture();
-    const initial = computePurchaseRows(TEST_LEDGER_DATE, db).find(
-      (r) => r.publication.id === 'dinakaran'
-    )!;
-    expect(initial.receivedQty).toBe(90);
-    expect(initial.suppliedQty).toBe(78);
-    expect(initial.balanceQty).toBe(12);
-    expect(initial.isBalanceEdited).toBe(false);
-    expect(initial.isSuppliedEdited).toBe(false);
+  it('enforces Phase 3 Purchase tally (Received = Supplied + Sales + Balance), Sales Amount, auto/manual Supplied, validation, and date independence', () => {
+    const db = createEmptyDatabase();
+    db.publications.push({
+      id: 'pub-a',
+      nameTa: 'Dinakaran',
+      nameEn: 'Dinakaran',
+      shortName: 'Dina',
+      sortOrder: 1,
+      active: true,
+      rateConfirmed: true,
+    });
+    db.rateRules.push({
+      id: 'rate-a',
+      publicationId: 'pub-a',
+      effectiveFrom: '2026-12-01',
+      weekday: null,
+      purchaseRatePaise: 600,
+      ratePaise: 800, // ₹8 selling rate
+      isConfirmed: true,
+    });
+    // Employee Supply Sheet auto-populates Supplied = 70 on 2026-12-01 (40 + 30)
+    db.employeeSupplies.push(
+      {
+        id: 'es-1',
+        date: '2026-12-01',
+        employeeId: 'emp-1',
+        publicationId: 'pub-a',
+        quantity: 40,
+        updatedAt: '2026-12-01T06:00:00Z',
+      },
+      {
+        id: 'es-2',
+        date: '2026-12-01',
+        employeeId: 'emp-2',
+        publicationId: 'pub-a',
+        quantity: 30,
+        updatedAt: '2026-12-01T06:05:00Z',
+      }
+    );
+    db.purchases.push({
+      id: 'pur-a-1',
+      date: '2026-12-01',
+      publicationId: 'pub-a',
+      quantity: 80,
+      suppliedOverride: null,
+      balanceOverride: null,
+      updatedAt: '2026-12-01T06:10:00Z',
+    });
 
-    // Apply balance override
-    const pur = db.purchases.find((p) => p.publicationId === 'dinakaran')!;
-    pur.balanceOverride = 15;
-    const overridden = computePurchaseRows(TEST_LEDGER_DATE, db).find(
-      (r) => r.publication.id === 'dinakaran'
-    )!;
-    expect(overridden.balanceQty).toBe(15);
-    expect(overridden.computedBalanceQty).toBe(12);
-    expect(overridden.isBalanceEdited).toBe(true);
+    // Exact example 1: Received=80, Rate=₹8, Supplied=70 (auto), Balance=0 -> Sales=10, Sales Amount=₹80
+    const row1 = computePurchaseRows('2026-12-01', db)[0];
+    expect(row1.receivedQty).toBe(80);
+    expect(row1.computedSuppliedQty).toBe(70);
+    expect(row1.suppliedQty).toBe(70);
+    expect(row1.isSuppliedEdited).toBe(false);
+    expect(row1.balanceQty).toBe(0);
+    expect(row1.salesQty).toBe(10);
+    expect(row1.salesAmountPaise).toBe(8000); // ₹80 (strictly Sales × Rate, NOT Supplied)
+    expect(row1.isInvalid).toBe(false);
 
-    // Reset override
-    pur.balanceOverride = null;
-    const reset = computePurchaseRows(TEST_LEDGER_DATE, db).find(
-      (r) => r.publication.id === 'dinakaran'
-    )!;
-    expect(reset.balanceQty).toBe(12);
-    expect(reset.isBalanceEdited).toBe(false);
+    // Exact example 2: Balance=5 -> Sales=5, Sales Amount=₹40
+    db.purchases[0].balanceOverride = 5;
+    const row2 = computePurchaseRows('2026-12-01', db)[0];
+    expect(row2.balanceQty).toBe(5);
+    expect(row2.salesQty).toBe(5);
+    expect(row2.salesAmountPaise).toBe(4000); // ₹40
+
+    // Manual override on Supplied + reset back to auto
+    db.purchases[0].suppliedOverride = 65;
+    const rowManual = computePurchaseRows('2026-12-01', db)[0];
+    expect(rowManual.isSuppliedEdited).toBe(true);
+    expect(rowManual.suppliedQty).toBe(65);
+    expect(rowManual.computedSuppliedQty).toBe(70);
+    expect(rowManual.salesQty).toBe(10); // 80 - 65 - 5 = 10
+    expect(rowManual.salesAmountPaise).toBe(8000);
+
+    db.purchases[0].suppliedOverride = null;
+    const rowReset = computePurchaseRows('2026-12-01', db)[0];
+    expect(rowReset.isSuppliedEdited).toBe(false);
+    expect(rowReset.suppliedQty).toBe(70);
+
+    // Block Supplied + Balance > Received
+    db.purchases[0].balanceOverride = 15; // 70 + 15 = 85 > 80
+    const rowInvalid = computePurchaseRows('2026-12-01', db)[0];
+    expect(rowInvalid.isInvalid).toBe(true);
+    expect(rowInvalid.validationError).toContain('cannot exceed Received');
+    expect(rowInvalid.salesQty).toBe(0);
+    expect(rowInvalid.salesAmountPaise).toBe(0);
+
+    // Tally validator & whole-number parser reject invalid inputs
+    expect(validatePurchaseTally({ receivedQty: 80, suppliedQty: 70, balanceQty: 5 })).toEqual({
+      ok: true,
+      salesQty: 5,
+    });
+    expect(validatePurchaseTally({ receivedQty: 80, suppliedQty: 70, balanceQty: 15 }).ok).toBe(false);
+    expect(validatePurchaseTally({ receivedQty: 80, suppliedQty: -1, balanceQty: 0 }).ok).toBe(false);
+    expect(validatePurchaseTally({ receivedQty: 80.5, suppliedQty: 70, balanceQty: 0 }).ok).toBe(false);
+
+    expect(parseWholeNumberInput('80')).toEqual({ ok: true, value: 80 });
+    expect(parseWholeNumberInput('')).toEqual({ ok: true, value: 0 });
+    expect(parseWholeNumberInput('-5').ok).toBe(false);
+    expect(parseWholeNumberInput('12.5').ok).toBe(false);
+    expect(parseWholeNumberInput('1e2').ok).toBe(false);
+    expect(parseWholeNumberInput('abc').ok).toBe(false);
+
+    // Date independence: 2026-12-02 has zero rows carried over from 2026-12-01
+    const day2 = computePurchaseRows('2026-12-02', db)[0];
+    expect(day2.receivedQty).toBe(0);
+    expect(day2.suppliedQty).toBe(0);
+    expect(day2.balanceQty).toBe(0);
+    expect(day2.salesQty).toBe(0);
+    expect(day2.salesAmountPaise).toBe(0);
+    expect(day2.isInvalid).toBe(false);
   });
 
   it('migrates v1/v2 storage cleanly to v3 without losing returns, home entries, or existing records', () => {
@@ -815,5 +904,178 @@ describe('Phase 1: Schema v4 safety & calculation bug fixes', () => {
     );
     expect(summary.openingBalancePaise).toBe(650000);
     expect(summary.closingBalancePaise).toBe(650000 + 30000 - 10000);
+  });
+});
+
+describe('Phase 4: Employee Supply Sheet redesign', () => {
+  it('lists active employees only (plus inactive with historical entries), never customers, and computes Sales and 5 summary rows', () => {
+    const db = createTestLedgerFixture(); // Has customers & legacy db.supplies/db.returns
+    const legacySuppliesBefore = JSON.stringify(db.supplies);
+    const legacyReturnsBefore = JSON.stringify(db.returns);
+    const cashEntriesBefore = JSON.stringify(db.cashEntries);
+
+    db.employees.push(
+      {
+        id: 'emp-active-1',
+        name: 'Arun',
+        phone: '',
+        role: 'delivery',
+        area: 'North',
+        salaryType: 'monthly',
+        salaryPaise: 900000,
+        joiningDate: '2026-11-01',
+        active: true,
+      },
+      {
+        id: 'emp-active-2',
+        name: 'Bala',
+        phone: '',
+        role: 'delivery',
+        area: 'South',
+        salaryType: 'monthly',
+        salaryPaise: 900000,
+        joiningDate: '2026-11-01',
+        active: true,
+      },
+      {
+        id: 'emp-active-3',
+        name: 'Chitra',
+        phone: '',
+        role: 'collection',
+        area: 'East',
+        salaryType: 'monthly',
+        salaryPaise: 900000,
+        joiningDate: '2026-11-01',
+        active: true,
+      },
+      {
+        id: 'emp-inactive-no-entry',
+        name: 'Former No Entry',
+        phone: '',
+        role: 'delivery',
+        area: '',
+        salaryType: 'monthly',
+        salaryPaise: 800000,
+        joiningDate: '2026-01-01',
+        active: false,
+      },
+      {
+        id: 'emp-inactive-with-entry',
+        name: 'Former With History',
+        phone: '',
+        role: 'delivery',
+        area: '',
+        salaryType: 'monthly',
+        salaryPaise: 800000,
+        joiningDate: '2026-01-01',
+        active: false,
+      }
+    );
+
+    db.employeeSupplies.push(
+      { id: 'es-1', date: TEST_LEDGER_DATE, employeeId: 'emp-active-1', publicationId: 'dinakaran', quantity: 40, updatedAt: '' },
+      { id: 'es-2', date: TEST_LEDGER_DATE, employeeId: 'emp-active-2', publicationId: 'dinakaran', quantity: 20, updatedAt: '' },
+      { id: 'es-3', date: TEST_LEDGER_DATE, employeeId: 'emp-inactive-with-entry', publicationId: 'dinakaran', quantity: 10, updatedAt: '' }
+    );
+    db.employeeReturns.push(
+      { id: 'er-1', date: TEST_LEDGER_DATE, employeeId: 'emp-active-1', publicationId: 'dinakaran', quantity: 5, updatedAt: '' },
+      { id: 'er-2', date: TEST_LEDGER_DATE, employeeId: 'emp-inactive-with-entry', publicationId: 'dinakaran', quantity: 2, updatedAt: '' }
+    );
+
+    const sheet = computeEmployeeSupplySheet(TEST_LEDGER_DATE, 'dinakaran', db)!;
+    // Active employees + inactive employee with historical entry on this date; NO customers, NO inactive without entries
+    expect(sheet.rows.map((r) => r.employee.id)).toEqual([
+      'emp-active-1',
+      'emp-active-2',
+      'emp-active-3',
+      'emp-inactive-with-entry',
+    ]);
+    expect(sheet.rows.some((r) => r.employee.id === 'neelakandan')).toBe(false);
+
+    // Individual Sales = Supplied - Return
+    expect(sheet.rows.find((r) => r.employee.id === 'emp-active-1')?.salesQty).toBe(35);
+    expect(sheet.rows.find((r) => r.employee.id === 'emp-active-2')?.salesQty).toBe(20);
+    expect(sheet.rows.find((r) => r.employee.id === 'emp-active-3')?.salesQty).toBe(0);
+    expect(sheet.rows.find((r) => r.employee.id === 'emp-inactive-with-entry')?.salesQty).toBe(8);
+
+    // Exact 5 summary rows: 3 employees with entries (Chitra has 0/0), Supplied 70, Return 7, Net 63, Sales Amount 63 * ₹8 = ₹504
+    expect(sheet.totalEmployees).toBe(3);
+    expect(sheet.totalSuppliedQty).toBe(70);
+    expect(sheet.totalReturnQty).toBe(7);
+    expect(sheet.netSuppliedBalanceQty).toBe(63);
+    expect(sheet.salesAmountPaise).toBe(63 * 800);
+
+    // Purchase screen auto-populates Supplied = 70 (and does NOT auto-alter Purchase Balance)
+    const purchaseRow = computePurchaseRows(TEST_LEDGER_DATE, db).find(
+      (r) => r.publication.id === 'dinakaran'
+    )!;
+    expect(purchaseRow.computedSuppliedQty).toBe(70);
+    expect(purchaseRow.suppliedQty).toBe(70);
+    expect(purchaseRow.balanceQty).toBe(0);
+
+    // Legacy customer supplies/returns and Cash Book stay untouched
+    expect(JSON.stringify(db.supplies)).toBe(legacySuppliesBefore);
+    expect(JSON.stringify(db.returns)).toBe(legacyReturnsBefore);
+    expect(JSON.stringify(db.cashEntries)).toBe(cashEntriesBefore);
+  });
+
+  it('blocks Return > Supplied, negative numbers, and non-integers on Employee Supply Sheet', () => {
+    expect(validateEmployeeSupplyRow({ suppliedQty: 10, returnQty: 4 })).toEqual({
+      ok: true,
+      salesQty: 6,
+    });
+    expect(validateEmployeeSupplyRow({ suppliedQty: 10, returnQty: 10 })).toEqual({
+      ok: true,
+      salesQty: 0,
+    });
+    const over = validateEmployeeSupplyRow({ suppliedQty: 10, returnQty: 12 });
+    expect(over.ok).toBe(false);
+    if (!over.ok) expect(over.error).toContain('cannot exceed Supplied');
+
+    expect(validateEmployeeSupplyRow({ suppliedQty: -1, returnQty: 0 }).ok).toBe(false);
+    expect(validateEmployeeSupplyRow({ suppliedQty: 5, returnQty: -2 }).ok).toBe(false);
+    expect(validateEmployeeSupplyRow({ suppliedQty: 5.5, returnQty: 1 }).ok).toBe(false);
+
+    const db = createEmptyDatabase();
+    db.publications.push({
+      id: 'p1',
+      nameTa: 'Paper',
+      nameEn: 'Paper',
+      shortName: 'P',
+      sortOrder: 1,
+      active: true,
+      rateConfirmed: true,
+    });
+    db.employees.push({
+      id: 'e1',
+      name: 'Ravi',
+      phone: '',
+      role: 'delivery',
+      area: '',
+      salaryType: 'monthly',
+      salaryPaise: 500000,
+      joiningDate: '2026-12-01',
+      active: true,
+    });
+    db.employeeSupplies.push({
+      id: 'es1',
+      date: '2026-12-01',
+      employeeId: 'e1',
+      publicationId: 'p1',
+      quantity: 5,
+      updatedAt: '',
+    });
+    db.employeeReturns.push({
+      id: 'er1',
+      date: '2026-12-01',
+      employeeId: 'e1',
+      publicationId: 'p1',
+      quantity: 8,
+      updatedAt: '',
+    });
+    const sheet = computeEmployeeSupplySheet('2026-12-01', 'p1', db)!;
+    expect(sheet.rows[0].isInvalid).toBe(true);
+    expect(sheet.rows[0].validationError).toContain('cannot exceed Supplied');
+    expect(sheet.rows[0].salesQty).toBe(0);
   });
 });
