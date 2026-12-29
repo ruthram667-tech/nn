@@ -610,12 +610,12 @@ export const AuthScreen: React.FC = () => {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
-      <Card className="w-full max-w-lg overflow-hidden shadow-xl">
-        <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-6 py-5 text-[var(--ink-primary)]">
+      <Card className="w-full max-w-lg overflow-hidden shadow-[var(--shadow-elevated)]">
+        <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-surface)] px-6 py-5 text-[var(--ink-primary)]">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-lg font-extrabold text-[var(--ink-on-accent)]">
-                N
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-sm font-extrabold tracking-tight text-[var(--ink-on-accent)] shadow-sm">
+                UX
               </div>
               <div>
                 <h1 className="text-xl font-bold leading-tight">
@@ -624,21 +624,21 @@ export const AuthScreen: React.FC = () => {
                       ? 'Create Cloud Agency'
                       : cloudTab === 'forgot'
                       ? 'Reset Password'
-                      : db.settings.agencyNameEn || 'Newspaper Ledger'
+                      : db.settings.agencyNameEn || 'UnitaryX Invoice'
                     : isFirstRun
-                    ? 'Create your agency'
+                    ? 'UnitaryX Invoice'
                     : localMode === 'recover'
                     ? 'Reset Owner Password'
-                    : db.settings.agencyNameEn || 'Newspaper Ledger'}
+                    : db.settings.agencyNameEn || 'UnitaryX Invoice'}
                 </h1>
                 <p className="text-xs text-[var(--ink-secondary)]">
                   {showingCloud
-                    ? 'Multi-device cloud sync with offline protection'
+                    ? 'UnitaryX Invoice • Cloud sync with offline protection'
                     : isFirstRun
                     ? hasExistingData
                       ? 'Your existing records will be kept intact'
-                      : 'Offline Newspaper Agency Billing & Inventory'
-                    : 'Sign in offline to continue'}
+                      : 'Create your agency account to begin'
+                    : 'Sign in to UnitaryX Invoice'}
                 </p>
               </div>
             </div>

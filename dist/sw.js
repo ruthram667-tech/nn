@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-news-agency-v6';
+const CACHE_NAME = 'unitaryx-invoice-v7';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

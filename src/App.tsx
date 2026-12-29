@@ -236,18 +236,18 @@ const AppShell: React.FC = () => {
   return (
     <div className="flex min-h-screen bg-[var(--bg-app)] text-[var(--ink-primary)]">
       {/* Desktop Left Sidebar */}
-      <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] lg:flex">
+      <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)] lg:flex">
         <div className="border-b border-[var(--border-ledger)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-base font-extrabold text-[var(--ink-on-accent)]">
-              N
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-sm font-extrabold tracking-tight text-[var(--ink-on-accent)] shadow-sm">
+              UX
             </div>
             <div className="min-w-0">
               <div className="truncate text-base font-bold leading-tight text-[var(--ink-primary)]">
                 {db.settings.agencyNameEn || STRINGS.appName}
               </div>
-              <div className="truncate text-xs text-[var(--ink-secondary)]">
-                {currentUser.displayName} ({currentUser.role})
+              <div className="truncate text-xs font-medium text-[var(--ink-muted)]">
+                {STRINGS.appName}
               </div>
             </div>
           </div>
@@ -272,7 +272,7 @@ const AppShell: React.FC = () => {
                       className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-3.5 py-2 text-left text-base font-medium transition ${
                         active
                           ? 'bg-[var(--accent-primary)] font-bold text-[var(--ink-on-accent)] shadow-sm'
-                          : 'text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)]'
+                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
                       <Icon className="h-5 w-5 shrink-0" />
@@ -303,6 +303,9 @@ const AppShell: React.FC = () => {
             <Badge tone="primary">
               {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
             </Badge>
+          </div>
+          <div className="truncate text-[11px] font-medium text-[var(--ink-muted)]">
+            {currentUser.displayName}
           </div>
           <button
             type="button"
@@ -486,7 +489,7 @@ const AppShell: React.FC = () => {
       </div>
 
       {/* Mobile Bottom Tabs */}
-      <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_-4px_16px_rgba(0,0,0,0.45)] lg:hidden">
+      <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)] lg:hidden">
         <div className="grid grid-cols-5">
           {MOBILE_PRIMARY.map(({ id, label, icon: Icon }) => {
             const active = activeScreen === id;
@@ -518,7 +521,7 @@ const AppShell: React.FC = () => {
       {/* Mobile More Sheet */}
       {moreOpen && (
         <div className="no-print fixed inset-0 z-40 flex items-end lg:hidden">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setMoreOpen(false)} />
+          <div className="fixed inset-0 bg-[#0F172A]/40" onClick={() => setMoreOpen(false)} />
           <div className="relative z-10 w-full rounded-t-2xl border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] p-4 pb-8 shadow-2xl">
             <div className="mb-3 flex items-center justify-between">
               <span className="text-base font-bold">More</span>

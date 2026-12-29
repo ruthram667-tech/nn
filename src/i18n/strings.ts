@@ -28,7 +28,7 @@ export function headLabel(head: { nameEn: string; nameTa: string }): string {
 }
 
 export const STRINGS = {
-  appName: 'Newspaper Ledger',
+  appName: 'UnitaryX Invoice',
   offlineBadge: 'Offline',
   saved: 'Saved',
   saving: 'Saving...',
@@ -135,7 +135,7 @@ export const STRINGS = {
     cheque: 'Cheque',
     a4: 'A4 Bill',
     thermal: '80mm Receipt',
-    receiptTitle: 'Newspaper Bill',
+    receiptTitle: 'UnitaryX Invoice',
   },
 
   cashbook: {

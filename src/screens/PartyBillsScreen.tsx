@@ -329,7 +329,7 @@ export const PartyBillsScreen: React.FC = () => {
 
       {/* Quick "+ Add" Daily Supply Bill Modal (Customers only) */}
       {showAddBill && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[1px]">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/40 p-4 backdrop-blur-[1px]">
           <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[var(--border-ledger)] pb-3">
               <div>

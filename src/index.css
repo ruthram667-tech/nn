@@ -1,32 +1,58 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  /* Black & Silver palette */
-  --bg-app: #0A0A0A;
-  --bg-surface: #18181B;
-  --bg-elevated: #1F1F23;
-  --bg-subtle: #121215;
-  --border-ledger: #3F3F46;
-  --border-strong: #52525B;
-  --ink-primary: #E4E4E7;
-  --ink-secondary: #A1A1AA;
-  --ink-muted: #8B8B95;
-  --ink-on-accent: #09090B;
-  --accent-primary: #C0C0C0;
-  --accent-primary-hover: #D4D4D8;
-  --accent-soft: #27272A;
-  --accent-border: #52525B;
-  /* Semantic dark-surface accents (muted emerald, crimson, amber — zero blue) */
-  --accent-in: #4ADE80;
-  --accent-in-soft: #10241A;
-  --accent-in-border: #1F5137;
-  --accent-due: #F87171;
-  --accent-due-soft: #2B1416;
-  --accent-due-border: #63272B;
-  --accent-amber: #FBBF24;
-  --accent-amber-soft: #281E0B;
-  --accent-amber-border: #5D4316;
+  color-scheme: light;
+
+  /* Surfaces & Canvas */
+  --bg-app: #F5F6F8;          /* Soft light-gray canvas */
+  --bg-surface: #FFFFFF;      /* Crisp pure white cards, modals, sidebar */
+  --bg-elevated: #FFFFFF;     /* Popovers & elevated sheets */
+  --bg-subtle: #F0F2F5;       /* Inactive segmented tracks, table headers, soft chips */
+
+  /* Borders & Dividers */
+  --border-ledger: #E5E7EB;   /* Clean subtle card & row dividers */
+  --border-strong: #D1D5DB;   /* Input borders & active outlines */
+
+  /* Typography */
+  --ink-primary: #1F2937;     /* Crisp dark charcoal primary text */
+  --ink-secondary: #6B7280;   /* Muted neutral gray labels */
+  --ink-muted: #8C939E;       /* Subtitles, invoice #s, dates */
+
+  /* Primary Brand Accent — Fresh Invoice Green */
+  --accent-primary: #43A047;        /* Active pills, primary buttons, key positive icons */
+  --accent-primary-hover: #388E3C;
+  --ink-on-accent: #FFFFFF;         /* White text on solid green controls */
+  --accent-soft: #E6F5E8;           /* Subtle green hover / chip surface */
+  --accent-border: #B7E4BE;         /* Subtle green outline */
+
+  /* Semantic Status & Financial Signals */
+  --status-paid-ink: #2E7D32;       /* Paid / Collected / Revenue / Profit text */
+  --status-paid-bg: #E6F5E8;        /* Soft green pill badge */
+
+  --status-due-ink: #E53935;        /* Due Amt / Unpaid / Expenses / Errors text */
+  --status-due-bg: #FDECEC;         /* Soft red pill badge */
+  --status-due-solid: #DC2626;      /* Destructive buttons & error borders */
+
+  --status-partial-ink: #B45309;    /* Partially paid / Warnings text */
+  --status-partial-bg: #FEF3C7;     /* Soft amber pill badge */
+
+  /* Legacy token aliases mapped directly to Green / Red / Amber status palette */
+  --accent-in: var(--status-paid-ink);
+  --accent-in-soft: var(--status-paid-bg);
+  --accent-in-border: #B7E4BE;
+
+  --accent-due: var(--status-due-ink);
+  --accent-due-soft: var(--status-due-bg);
+  --accent-due-border: #F5B7B5;
+
+  --accent-amber: var(--status-partial-ink);
+  --accent-amber-soft: var(--status-partial-bg);
+  --accent-amber-border: #FCD34D;
+
+  /* Soft Elevation */
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.04);
+  --shadow-elevated: 0 8px 24px rgba(15, 23, 42, 0.08);
+
   /* English UI first, Tamil font bundled offline as fallback for user-typed Tamil names */
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Tamil", "Nirmala UI", sans-serif;
 }
@@ -62,7 +88,7 @@ textarea::placeholder {
   font-variant-numeric: tabular-nums;
 }
 
-/* Dark brushed-silver scrollbar */
+/* Crisp light scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -75,7 +101,7 @@ textarea::placeholder {
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--accent-primary);
+  background: var(--ink-muted);
 }
 
 /* Clean spreadsheet numeric inputs */
@@ -88,7 +114,7 @@ input[type="number"] {
   -moz-appearance: textfield;
 }
 
-/* Crisp metallic silver keyboard focus ring */
+/* Fresh invoice green keyboard focus ring */
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -103,14 +129,14 @@ a:focus-visible {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
 
-/* On-screen 80mm thermal preview (dark charcoal; turns black-on-white when printed) */
+/* On-screen 80mm thermal preview (clean white receipt card) */
 .thermal-preview-box {
   width: 302px;
   margin: 0 auto;
   background: var(--bg-surface);
   color: var(--ink-primary);
   border: 1px dashed var(--border-strong);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-elevated);
   padding: 14px 12px;
   font-size: 13px;
   line-height: 1.45;
@@ -143,6 +169,13 @@ a:focus-visible {
     --accent-primary: #000000 !important;
     --accent-soft: #FFFFFF !important;
     --accent-border: #000000 !important;
+    --status-paid-ink: #000000 !important;
+    --status-paid-bg: #FFFFFF !important;
+    --status-due-ink: #000000 !important;
+    --status-due-bg: #FFFFFF !important;
+    --status-due-solid: #000000 !important;
+    --status-partial-ink: #000000 !important;
+    --status-partial-bg: #FFFFFF !important;
     --accent-in: #000000 !important;
     --accent-in-soft: #FFFFFF !important;
     --accent-in-border: #000000 !important;

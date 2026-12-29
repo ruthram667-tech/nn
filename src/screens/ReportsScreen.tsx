@@ -415,7 +415,7 @@ export const ReportsScreen: React.FC = () => {
             {STRINGS.reports[reportId]}
           </div>
           <div className="text-xs text-[var(--ink-secondary)]">
-            {db.settings.agencyNameEn || 'Newspaper Agency'} •{' '}
+            {db.settings.agencyNameEn || 'UnitaryX Invoice'} •{' '}
             {reportId === 'salary_sheet'
               ? monthISO
               : usesRange

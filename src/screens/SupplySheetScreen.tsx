@@ -229,7 +229,7 @@ export const SupplySheetScreen: React.FC = () => {
                   <span
                     className={`rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none ${
                       active
-                        ? 'bg-black/20 text-[var(--ink-on-accent)]'
+                        ? 'bg-white/25 text-[var(--ink-on-accent)]'
                         : 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
                     }`}
                   >

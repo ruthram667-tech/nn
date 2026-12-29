@@ -21,7 +21,7 @@ export const Card: React.FC<{
   className?: string;
 }> = ({ children, className = '' }) => (
   <div
-    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_1px_3px_rgba(0,0,0,0.45)] ${className}`}
+    className={`rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] ${className}`}
   >
     {children}
   </div>
@@ -49,7 +49,7 @@ export const StatCard: React.FC<{
   }[tone];
 
   return (
-    <div className="rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[0_1px_3px_rgba(0,0,0,0.45)]">
+    <div className="rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-card)]">
       <div className="flex items-start justify-between gap-3">
         <span className="text-sm font-semibold text-[var(--ink-secondary)]">{label}</span>
         {icon && <span className={`rounded-lg p-2 ${iconBg}`}>{icon}</span>}
@@ -93,12 +93,12 @@ export const Button: React.FC<
     primary:
       'bg-[var(--accent-primary)] text-[var(--ink-on-accent)] border border-transparent hover:bg-[var(--accent-primary-hover)] disabled:opacity-45',
     secondary:
-      'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--accent-soft)] disabled:opacity-45',
+      'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] disabled:opacity-45',
     danger:
-      'bg-[var(--accent-due-soft)] text-[var(--accent-due)] border border-[var(--accent-due-border)] hover:bg-[#3d1a1d] disabled:opacity-45',
-    in: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)] border border-[var(--accent-in-border)] hover:bg-[#163425] disabled:opacity-45',
+      'bg-[var(--accent-due-soft)] text-[var(--accent-due)] border border-[var(--accent-due-border)] hover:bg-[#FBD5D5] disabled:opacity-45',
+    in: 'bg-[var(--accent-in-soft)] text-[var(--accent-in)] border border-[var(--accent-in-border)] hover:bg-[#D1F0D6] disabled:opacity-45',
     ghost:
-      'bg-transparent text-[var(--ink-secondary)] border border-transparent hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)] disabled:opacity-45',
+      'bg-transparent text-[var(--ink-secondary)] border border-transparent hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] disabled:opacity-45',
   }[variant];
 
   const sizes = {
@@ -152,7 +152,7 @@ export const ToastStack: React.FC = () => {
         return (
           <div
             key={t.id}
-            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${style}`}
+            className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-[var(--shadow-elevated)] ${style}`}
           >
             <button
               type="button"
@@ -169,7 +169,7 @@ export const ToastStack: React.FC = () => {
                   t.onUndo?.();
                   dismissToast(t.id);
                 }}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-current/25 bg-black/25 px-2.5 py-1 text-xs font-bold hover:bg-black/40"
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-current/25 bg-white/70 px-2.5 py-1 text-xs font-bold hover:bg-white/95"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Undo
