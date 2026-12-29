@@ -1,6 +1,6 @@
 import type { AgencySettings, LedgerDatabase } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 4;
+export const CURRENT_SCHEMA_VERSION = 5;
 
 export function createDefaultSettings(): AgencySettings {
   return {

@@ -48,7 +48,7 @@ import {
 describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
   it('starts a brand-new install completely empty (zero newspapers, rates, parties, users, or records)', () => {
     const empty = createEmptyDatabase();
-    expect(empty.schemaVersion).toBe(4);
+    expect(empty.schemaVersion).toBe(5);
     expect(empty.setupCompleted).toBe(false);
     expect(empty.users).toHaveLength(0);
     expect(empty.publications).toHaveLength(0);
@@ -256,7 +256,7 @@ describe('Integer paise math and configurable rules', () => {
     const bad = validateBackupPayload({ foo: 'bar' });
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(5);
   });
 
   it('hashes owner passwords and one-time recovery codes using salted PBKDF2', async () => {
@@ -642,7 +642,7 @@ describe('Integer paise math and configurable rules', () => {
       },
     };
     const migrated = runMigrations(v1Raw);
-    expect(migrated.schemaVersion).toBe(4);
+    expect(migrated.schemaVersion).toBe(5);
     expect(migrated.setupCompleted).toBe(true); // Existing agency skips wizard!
     expect(migrated.users).toHaveLength(0); // Only prompts to create Owner account
     expect(migrated.returns).toHaveLength(1);
@@ -805,7 +805,7 @@ describe('Phase 1: Schema v4 safety & calculation bug fixes', () => {
       if (!res.ok) return;
       expect(res.migratedFromVersion).toBe(3);
       expect(res.preMigrationBackupSaved).toBe(true);
-      expect(res.db.schemaVersion).toBe(4);
+      expect(res.db.schemaVersion).toBe(5);
       expect(res.db.employeeSupplies).toEqual([]);
       expect(res.db.employeeReturns).toEqual([]);
       expect(res.db.skippedDeliveries).toEqual([]);

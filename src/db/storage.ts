@@ -6,6 +6,7 @@ import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 export const DB_STORAGE_KEY = 'tn_news_agency_db_v2';
 export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v2';
 export const PRE_MIGRATION_BACKUP_KEY = 'tn_news_agency_pre_migration_backup_v4';
+export const PRE_MIGRATION_BACKUP_KEY_V5 = 'tn_news_agency_pre_migration_backup_v5';
 const LEGACY_KEYS = ['tn_news_agency_db_v1', 'tn_news_agency_backups_v1'];
 export const MAX_LOCAL_BACKUPS = 14;
 
@@ -150,6 +151,47 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
       employeeReturns: Array.isArray(raw.employeeReturns) ? raw.employeeReturns : [],
       skippedDeliveries: Array.isArray(raw.skippedDeliveries) ? raw.skippedDeliveries : [],
     };
+  },
+  5: (raw) => {
+    // Preserve ALL v4 records intact and add optional sync metadata defaults (offline-only safe).
+    const syncTables = [
+      'publications',
+      'rateRules',
+      'employees',
+      'employeeSupplies',
+      'employeeReturns',
+      'attendance',
+      'salaryAdvances',
+      'extras',
+      'parties',
+      'skippedDeliveries',
+      'purchases',
+      'supplies',
+      'returns',
+      'payments',
+      'cashHeads',
+      'cashEntries',
+    ] as const;
+
+    const next: Record<string, unknown> = {
+      ...raw,
+      schemaVersion: 5,
+    };
+
+    for (const table of syncTables) {
+      const list = Array.isArray(raw[table]) ? (raw[table] as Array<Record<string, unknown>>) : [];
+      next[table] = list.map((row) => ({
+        ...row,
+        version: typeof row.version === 'number' && Number.isInteger(row.version) ? row.version : 1,
+        deletedAt: row.deletedAt === undefined ? null : row.deletedAt,
+        syncStatus:
+          row.syncStatus === 'synced' || row.syncStatus === 'pending' || row.syncStatus === 'conflict'
+            ? row.syncStatus
+            : 'pending',
+      }));
+    }
+
+    return next;
   },
 };
 

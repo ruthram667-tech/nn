@@ -4,6 +4,8 @@ import type {
   LedgerDatabase,
   LoadDatabaseResult,
   SaveResult,
+  SyncCursorState,
+  SyncOutboxItem,
 } from '../domain/types';
 import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
@@ -14,12 +16,19 @@ import {
   PRE_MIGRATION_BACKUP_KEY,
   runMigrations,
 } from './storage';
+import {
+  SYNC_DEVICE_STATE_KEY,
+  generateClientMutationId,
+  sortOutboxByPriority,
+} from './syncOutbox';
 
 export const IDB_NAME = 'tn_news_agency_ledger_idb';
-export const IDB_VERSION = 1;
+export const IDB_VERSION = 2;
 
 const META_STORE = 'meta';
 const BACKUPS_STORE = 'backups';
+export const SYNC_OUTBOX_STORE = 'sync_outbox';
+export const SYNC_STATE_STORE = 'sync_state';
 
 const DB_META_KEY = 'db_meta';
 const MIGRATION_META_KEY = 'migration_meta';
@@ -64,6 +73,7 @@ const DATE_INDEXED_TABLES = new Set<TableName>([
 interface StoredDbMeta {
   key: string;
   schemaVersion: number;
+  agencyId?: string;
   createdAt: string;
   updatedAt: string;
   setupCompleted: boolean;
@@ -143,6 +153,7 @@ function extractMeta(db: LedgerDatabase): StoredDbMeta {
   return {
     key: DB_META_KEY,
     schemaVersion: db.schemaVersion,
+    agencyId: db.agencyId,
     createdAt: db.createdAt,
     updatedAt: db.updatedAt,
     setupCompleted: db.setupCompleted,
@@ -207,6 +218,13 @@ export interface IndexedDbLedgerAdapter {
     reason: BackupSnapshot['reason']
   ): Promise<BackupSaveResult>;
   saveBackups(snapshots: BackupSnapshot[]): Promise<SaveResult>;
+  enqueueOutboxItems(items: SyncOutboxItem[]): Promise<SaveResult>;
+  listOutboxItems(statusFilter?: SyncOutboxItem['status']): Promise<SyncOutboxItem[]>;
+  updateOutboxItem(item: SyncOutboxItem): Promise<SaveResult>;
+  removeOutboxItems(ids: string[]): Promise<SaveResult>;
+  getSyncCursor(key: string): Promise<SyncCursorState | null>;
+  setSyncCursor(state: SyncCursorState): Promise<SaveResult>;
+  getOrCreateDeviceId(): Promise<string>;
   clearAll(): Promise<SaveResult>;
   close(): void;
 }
@@ -291,6 +309,15 @@ export function createIndexedDbAdapter(
         if (!idb.objectStoreNames.contains(BACKUPS_STORE)) {
           idb.createObjectStore(BACKUPS_STORE, { keyPath: 'id' });
         }
+        if (!idb.objectStoreNames.contains(SYNC_OUTBOX_STORE)) {
+          const outboxStore = idb.createObjectStore(SYNC_OUTBOX_STORE, { keyPath: 'id' });
+          outboxStore.createIndex('by_priority', 'priority', { unique: false });
+          outboxStore.createIndex('by_status', 'status', { unique: false });
+          outboxStore.createIndex('by_table', 'table', { unique: false });
+        }
+        if (!idb.objectStoreNames.contains(SYNC_STATE_STORE)) {
+          idb.createObjectStore(SYNC_STATE_STORE, { keyPath: 'key' });
+        }
         for (const table of TABLE_NAMES) {
           if (!idb.objectStoreNames.contains(table)) {
             const store = idb.createObjectStore(table, { keyPath: 'id' });
@@ -349,6 +376,7 @@ export function createIndexedDbAdapter(
 
     const raw: Record<string, unknown> = {
       schemaVersion: meta.schemaVersion,
+      agencyId: meta.agencyId,
       createdAt: meta.createdAt,
       updatedAt: meta.updatedAt,
       setupCompleted: meta.setupCompleted,
@@ -777,6 +805,137 @@ export function createIndexedDbAdapter(
     }
   }
 
+  async function enqueueOutboxItems(items: SyncOutboxItem[]): Promise<SaveResult> {
+    if (items.length === 0) return { ok: true };
+    let idb: IDBDatabase;
+    try {
+      idb = await openDb();
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'IndexedDB is unavailable or blocked.'),
+      };
+    }
+    try {
+      const tx = idb.transaction([SYNC_OUTBOX_STORE], 'readwrite');
+      const donePromise = txDone(tx);
+      const store = tx.objectStore(SYNC_OUTBOX_STORE);
+      for (const item of items) {
+        onBeforeWriteRecord?.(SYNC_OUTBOX_STORE);
+        store.put(item);
+      }
+      await donePromise;
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'Failed to enqueue sync outbox items.'),
+      };
+    }
+  }
+
+  async function listOutboxItems(statusFilter?: SyncOutboxItem['status']): Promise<SyncOutboxItem[]> {
+    try {
+      const idb = await openDb();
+      const tx = idb.transaction([SYNC_OUTBOX_STORE], 'readonly');
+      const store = tx.objectStore(SYNC_OUTBOX_STORE);
+      const req = statusFilter
+        ? (store.index('by_status').getAll(statusFilter) as IDBRequest<SyncOutboxItem[]>)
+        : (store.getAll() as IDBRequest<SyncOutboxItem[]>);
+      const all = await requestToPromise(req);
+      await txDone(tx);
+      return sortOutboxByPriority(all ?? []);
+    } catch {
+      return [];
+    }
+  }
+
+  async function updateOutboxItem(item: SyncOutboxItem): Promise<SaveResult> {
+    return enqueueOutboxItems([item]);
+  }
+
+  async function removeOutboxItems(ids: string[]): Promise<SaveResult> {
+    if (ids.length === 0) return { ok: true };
+    let idb: IDBDatabase;
+    try {
+      idb = await openDb();
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'IndexedDB is unavailable or blocked.'),
+      };
+    }
+    try {
+      const tx = idb.transaction([SYNC_OUTBOX_STORE], 'readwrite');
+      const donePromise = txDone(tx);
+      const store = tx.objectStore(SYNC_OUTBOX_STORE);
+      for (const id of ids) {
+        onBeforeWriteRecord?.(SYNC_OUTBOX_STORE);
+        store.delete(id);
+      }
+      await donePromise;
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'Failed to remove sync outbox items.'),
+      };
+    }
+  }
+
+  async function getSyncCursor(key: string): Promise<SyncCursorState | null> {
+    try {
+      const idb = await openDb();
+      const tx = idb.transaction([SYNC_STATE_STORE], 'readonly');
+      const res = await requestToPromise(
+        tx.objectStore(SYNC_STATE_STORE).get(key) as IDBRequest<SyncCursorState | undefined>
+      );
+      await txDone(tx);
+      return res ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function setSyncCursor(state: SyncCursorState): Promise<SaveResult> {
+    let idb: IDBDatabase;
+    try {
+      idb = await openDb();
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'IndexedDB is unavailable or blocked.'),
+      };
+    }
+    try {
+      const tx = idb.transaction([SYNC_STATE_STORE], 'readwrite');
+      const donePromise = txDone(tx);
+      onBeforeWriteRecord?.(SYNC_STATE_STORE);
+      tx.objectStore(SYNC_STATE_STORE).put(state);
+      await donePromise;
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: idbErrorMessage(err, 'Failed to persist sync cursor state.'),
+      };
+    }
+  }
+
+  async function getOrCreateDeviceId(): Promise<string> {
+    const existing = await getSyncCursor(SYNC_DEVICE_STATE_KEY);
+    if (existing?.deviceId) return existing.deviceId;
+    const deviceId = generateClientMutationId('dev');
+    await setSyncCursor({
+      key: SYNC_DEVICE_STATE_KEY,
+      deviceId,
+      lastPulledAt: null,
+      lastPulledId: null,
+      updatedAt: new Date().toISOString(),
+    });
+    return deviceId;
+  }
+
   async function clearAll(): Promise<SaveResult> {
     let idb: IDBDatabase;
     try {
@@ -789,7 +948,7 @@ export function createIndexedDbAdapter(
       };
     }
     try {
-      const allStores = [META_STORE, BACKUPS_STORE, ...TABLE_NAMES];
+      const allStores = [META_STORE, BACKUPS_STORE, SYNC_OUTBOX_STORE, SYNC_STATE_STORE, ...TABLE_NAMES];
       const tx = idb.transaction(allStores, 'readwrite');
       const donePromise = txDone(tx);
       for (const storeName of allStores) {
@@ -822,6 +981,13 @@ export function createIndexedDbAdapter(
     listBackups,
     createBackup,
     saveBackups,
+    enqueueOutboxItems,
+    listOutboxItems,
+    updateOutboxItem,
+    removeOutboxItems,
+    getSyncCursor,
+    setSyncCursor,
+    getOrCreateDeviceId,
     clearAll,
     close,
   };

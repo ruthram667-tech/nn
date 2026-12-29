@@ -67,7 +67,48 @@ export interface AuthUser {
   createdAt: string;
 }
 
-export interface Publication {
+export type SyncStatus = 'synced' | 'pending' | 'conflict';
+export type SyncPriority = 1 | 2 | 3 | 4;
+export type SyncOperation = 'upsert' | 'delete';
+
+/** Optional cloud-sync metadata present on synced records (schema v5+). */
+export interface SyncMetadata {
+  agencyId?: string;
+  updatedAt?: string;
+  deletedAt?: string | null;
+  version?: number;
+  syncStatus?: SyncStatus;
+  clientMutationId?: string;
+}
+
+/** Local outbox queue entry stored in IndexedDB `sync_outbox` store (schema v5+). */
+export interface SyncOutboxItem {
+  id: string;
+  table: string;
+  recordId: string;
+  operation: SyncOperation;
+  priority: SyncPriority;
+  payload: Record<string, unknown> | null;
+  changedFields?: string[];
+  baseVersion: number;
+  clientMutationId: string;
+  status: 'pending' | 'syncing' | 'conflict' | 'error';
+  retryCount: number;
+  lastError: string | null;
+  createdAt: string;
+  nextRetryAt: string | null;
+}
+
+/** Per-table delta sync cursor or device metadata stored in IndexedDB `sync_state`. */
+export interface SyncCursorState {
+  key: string;
+  deviceId?: string;
+  lastPulledAt: string | null;
+  lastPulledId: string | null;
+  updatedAt: string;
+}
+
+export interface Publication extends SyncMetadata {
   id: string;
   nameTa: string;
   nameEn: string;
@@ -77,7 +118,7 @@ export interface Publication {
   rateConfirmed: boolean;
 }
 
-export interface RateRule {
+export interface RateRule extends SyncMetadata {
   id: string;
   publicationId: string;
   effectiveFrom: string; // YYYY-MM-DD
@@ -91,7 +132,7 @@ export interface RateRule {
   isConfirmed: boolean;
 }
 
-export interface Employee {
+export interface Employee extends SyncMetadata {
   id: string;
   name: string;
   phone: string;
@@ -103,7 +144,7 @@ export interface Employee {
   active: boolean;
 }
 
-export interface AttendanceEntry {
+export interface AttendanceEntry extends SyncMetadata {
   id: string;
   date: string; // YYYY-MM-DD
   employeeId: string;
@@ -112,7 +153,7 @@ export interface AttendanceEntry {
   updatedAt: string;
 }
 
-export interface SalaryAdvance {
+export interface SalaryAdvance extends SyncMetadata {
   id: string;
   date: string; // YYYY-MM-DD
   employeeId: string;
@@ -121,7 +162,7 @@ export interface SalaryAdvance {
   createdAt: string;
 }
 
-export interface ExtraItem {
+export interface ExtraItem extends SyncMetadata {
   id: string;
   name: string;
   amountPaise: Paise;
@@ -135,7 +176,7 @@ export interface ExtraItem {
   active: boolean;
 }
 
-export interface Party {
+export interface Party extends SyncMetadata {
   id: string;
   nameTa: string;
   nameEn: string;
@@ -156,7 +197,7 @@ export interface Party {
   isDemoSample?: boolean;
 }
 
-export interface PurchaseEntry {
+export interface PurchaseEntry extends SyncMetadata {
   id: string;
   date: string;
   publicationId: string;
@@ -167,7 +208,7 @@ export interface PurchaseEntry {
   updatedAt: string;
 }
 
-export interface SupplyEntry {
+export interface SupplyEntry extends SyncMetadata {
   id: string;
   date: string;
   partyId: string;
@@ -176,7 +217,7 @@ export interface SupplyEntry {
   updatedAt: string;
 }
 
-export interface ReturnEntry {
+export interface ReturnEntry extends SyncMetadata {
   id: string;
   date: string;
   partyId: string;
@@ -185,7 +226,7 @@ export interface ReturnEntry {
   updatedAt: string;
 }
 
-export interface PaymentEntry {
+export interface PaymentEntry extends SyncMetadata {
   id: string;
   date: string;
   partyId: string;
@@ -195,7 +236,7 @@ export interface PaymentEntry {
   createdAt: string;
 }
 
-export interface CashBookHead {
+export interface CashBookHead extends SyncMetadata {
   id: string;
   nameTa: string;
   nameEn: string;
@@ -204,7 +245,7 @@ export interface CashBookHead {
   active: boolean;
 }
 
-export interface CashBookEntry {
+export interface CashBookEntry extends SyncMetadata {
   id: string;
   date: string;
   type: 'income' | 'expense';
@@ -256,7 +297,7 @@ export interface AgencySettings {
   lastManualBackupDate: string | null;
 }
 
-export interface EmployeeSupplyEntry {
+export interface EmployeeSupplyEntry extends SyncMetadata {
   id: string;
   date: string;
   employeeId: string;
@@ -265,7 +306,7 @@ export interface EmployeeSupplyEntry {
   updatedAt: string;
 }
 
-export interface EmployeeReturnEntry {
+export interface EmployeeReturnEntry extends SyncMetadata {
   id: string;
   date: string;
   employeeId: string;
@@ -274,7 +315,7 @@ export interface EmployeeReturnEntry {
   updatedAt: string;
 }
 
-export interface SkippedDeliveryEntry {
+export interface SkippedDeliveryEntry extends SyncMetadata {
   id: string;
   date: string;
   partyId: string;
@@ -286,6 +327,8 @@ export interface SkippedDeliveryEntry {
 
 export interface LedgerDatabase {
   schemaVersion: number;
+  /** Optional cloud agency UUID assigned once online sync is enabled (Phase 9D). */
+  agencyId?: string;
   createdAt: string;
   updatedAt: string;
   /** False on brand-new empty installs until the owner completes or finishes the Setup Wizard. */
