@@ -90,9 +90,13 @@ export interface SyncOutboxItem {
   priority: SyncPriority;
   payload: Record<string, unknown> | null;
   changedFields?: string[];
+  /** Previous local snapshot attached for master field-level conflict merging. */
+  baseSnapshot?: Record<string, unknown> | null;
+  /** Remote server snapshot attached when a conflict is detected for Phase 9D review. */
+  serverSnapshot?: Record<string, unknown> | null;
   baseVersion: number;
   clientMutationId: string;
-  status: 'pending' | 'syncing' | 'conflict' | 'error';
+  status: 'pending' | 'syncing' | 'conflict' | 'forbidden' | 'error';
   retryCount: number;
   lastError: string | null;
   createdAt: string;

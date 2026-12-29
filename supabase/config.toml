@@ -1,0 +1,13 @@
+# Supabase local configuration for Newspaper Ledger (Phase 9B)
+project_id = "newspaper-ledger"
+
+[api]
+enabled = true
+schemas = ["public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[functions.create-staff-user]
+# We explicitly verify the caller's Bearer JWT inside the function using auth.getUser()
+# so both legacy and new Supabase publishable/asymmetric keys work cleanly.
+verify_jwt = false
