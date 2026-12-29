@@ -1,28 +1,72 @@
 import React, { useState } from 'react';
-import { Copy, Check, Eye, EyeOff, KeyRound, ShieldCheck, WifiOff } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  Cloud,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  KeyRound,
+  MailCheck,
+  ShieldAlert,
+  ShieldCheck,
+  Upload,
+  WifiOff,
+} from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { Button, Card } from '../components/ui';
 
+type CloudAuthTab = 'signin' | 'signup' | 'forgot';
+
 export const AuthScreen: React.FC = () => {
-  const { db, createOwnerAccount, login, resetOwnerPasswordWithRecovery } = useApp();
+  const {
+    db,
+    cloudConfigured,
+    pendingAgencySwitch,
+    isPasswordRecovery,
+    createOwnerAccount,
+    login,
+    resetOwnerPasswordWithRecovery,
+    signInWithCloud,
+    signUpWithCloud,
+    confirmAgencyAttachLocal,
+    confirmAgencyReplaceLocal,
+    cancelPendingAgencySwitch,
+    requestCloudPasswordReset,
+    verifyCloudRecoveryOtp,
+    completeCloudPasswordReset,
+    downloadEmergencyJsonBackup,
+  } = useApp();
+
   const isFirstRun = db.users.length === 0;
   const hasExistingData =
     db.publications.length > 0 || db.parties.length > 0 || db.supplies.length > 0;
 
-  // Create Agency state
+  // Toggle between Cloud Auth and Local Offline Auth when Supabase is configured
+  const [useOfflineMode, setUseOfflineMode] = useState(!cloudConfigured);
+  const [cloudTab, setCloudTab] = useState<CloudAuthTab>('signin');
+
+  // Shared local/cloud state
   const [agencyName, setAgencyName] = useState(db.settings.agencyNameEn || '');
   const [ownerName, setOwnerName] = useState(db.settings.ownerName || '');
   const [phone, setPhone] = useState(db.settings.phone || '');
   const [address, setAddress] = useState(db.settings.address || '');
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Recovery flow state
-  const [mode, setMode] = useState<'login' | 'recover'>('login');
+  // Offline recovery flow state
+  const [localMode, setLocalMode] = useState<'login' | 'recover'>('login');
   const [recoveryInput, setRecoveryInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
+
+  // Cloud forgot password / OTP state
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [emailNotice, setEmailNotice] = useState('');
 
   // Status state
   const [error, setError] = useState('');
@@ -30,81 +74,205 @@ export const AuthScreen: React.FC = () => {
   const [issuedRecoveryCode, setIssuedRecoveryCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const handleCreateAgency = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!agencyName.trim()) return setError('Please enter your agency name.');
-    if (!ownerName.trim()) return setError('Please enter the owner name.');
-    if (username.trim().length < 3) return setError('Username must be at least 3 characters.');
-    if (password.length < 4) return setError('Password must be at least 4 characters.');
-    if (password !== confirmPassword) return setError('Passwords do not match.');
+  // ---------- 1. Agency Isolation Guard (Never silently merge two agencies) ----------
+  if (pendingAgencySwitch) {
+    const { session, reason } = pendingAgencySwitch;
+    const isAttachLocal = reason === 'confirm_attach_local' && session.role === 'owner';
 
-    setBusy(true);
-    try {
-      const res = await createOwnerAccount({
-        agencyName: agencyName.trim(),
-        ownerName: ownerName.trim(),
-        phone: phone.trim(),
-        address: address.trim(),
-        username: username.trim(),
-        password,
-      });
-      if (!res.ok) {
-        setError(res.error ?? 'Could not create agency account.');
-      } else if (res.recoveryCode) {
-        setIssuedRecoveryCode(res.recoveryCode);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
+        <Card className="w-full max-w-lg overflow-hidden shadow-xl">
+          <div className="border-b border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-6 py-4 text-[var(--accent-amber)]">
+            <div className="flex items-center gap-3">
+              <ShieldAlert className="h-6 w-6 shrink-0" />
+              <div>
+                <h1 className="text-lg font-bold">
+                  {isAttachLocal
+                    ? 'Existing Offline Data Detected'
+                    : 'Different Cloud Agency Detected'}
+                </h1>
+                <p className="text-xs opacity-90">
+                  Confirm how to handle the records currently saved on this device.
+                </p>
+              </div>
+            </div>
+          </div>
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!username.trim() || !password) {
-      setError('Enter both username and password.');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await login(username.trim(), password);
-      if (!res.ok) {
-        setError(res.error ?? 'Invalid username or password.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+          <div className="space-y-4 p-6">
+            <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-4 text-sm text-[var(--ink-secondary)]">
+              <div>
+                Signing in as:{' '}
+                <strong className="text-[var(--ink-primary)]">{session.agentName}</strong> (
+                {session.role})
+              </div>
+              <div className="mt-1">
+                Cloud Agency:{' '}
+                <strong className="text-[var(--ink-primary)]">
+                  {session.agencyName || session.agencyId}
+                </strong>
+              </div>
+              <div className="mt-2 text-xs text-[var(--ink-muted)]">
+                {isAttachLocal
+                  ? `This device holds ${db.parties.length} customer(s), ${db.publications.length} newspaper(s), and ${db.payments.length} payment(s) not linked to any cloud agency yet.`
+                  : 'This device already holds records from another agency. Agencies are never merged automatically.'}
+              </div>
+            </div>
 
-  const handleRecovery = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!username.trim() || !recoveryInput.trim() || newPassword.length < 4) {
-      setError('Enter username, recovery code, and a new password (4+ characters).');
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await resetOwnerPasswordWithRecovery(
-        username.trim(),
-        recoveryInput.trim(),
-        newPassword
-      );
-      if (!res.ok) {
-        setError(res.error ?? 'Invalid recovery code.');
-      } else {
-        setMode('login');
-        setPassword('');
-        setRecoveryInput('');
-        setNewPassword('');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+            <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3.5">
+              <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                Step 1 — Safety Backup (Recommended)
+              </div>
+              <Button
+                variant="secondary"
+                className="w-full"
+                onClick={downloadEmergencyJsonBackup}
+              >
+                <Download className="h-4 w-4" />
+                Download JSON Backup of Local Data First
+              </Button>
+            </div>
 
-  // One-time recovery code confirmation screen (shown right after Create Agency)
+            <div className="space-y-2.5">
+              {isAttachLocal && (
+                <Button
+                  variant="primary"
+                  size="lg"
+                  className="w-full"
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      await confirmAgencyAttachLocal();
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  <Upload className="h-4 w-4" />
+                  Upload Existing Local Data to My New Cloud Agency
+                </Button>
+              )}
+
+              <Button
+                variant="danger"
+                size="lg"
+                className="w-full"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await confirmAgencyReplaceLocal();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <AlertTriangle className="h-4 w-4" />
+                Replace Local View with Cloud Agency Data
+              </Button>
+
+              <Button
+                variant="ghost"
+                className="w-full"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await cancelPendingAgencySwitch();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Cancel — Keep Local Data Untouched
+              </Button>
+            </div>
+          </div>
+        </Card>
+      </div>
+    );
+  }
+
+  // ---------- 2. Cloud Password Recovery (Set New Password) ----------
+  if (cloudConfigured && isPasswordRecovery) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
+        <Card className="w-full max-w-md p-6 shadow-xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-[var(--ink-primary)]">Set New Password</h1>
+              <p className="text-xs text-[var(--ink-muted)]">Choose a strong password (6+ chars)</p>
+            </div>
+          </div>
+
+          {error && (
+            <div className="mt-4 rounded-lg border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent-due)]">
+              {error}
+            </div>
+          )}
+
+          <form
+            className="mt-4 space-y-3.5"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError('');
+              if (newPassword.length < 6) {
+                return setError('Password must be at least 6 characters.');
+              }
+              if (newPassword !== confirmPassword) {
+                return setError('Passwords do not match.');
+              }
+              setBusy(true);
+              try {
+                const res = await completeCloudPasswordReset(newPassword);
+                if (!res.ok) setError(res.error ?? 'Could not update password.');
+                else {
+                  setNewPassword('');
+                  setConfirmPassword('');
+                  setCloudTab('signin');
+                }
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              New Password *
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              Confirm Password *
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+              {busy ? 'Updating...' : 'Save New Password'}
+            </Button>
+          </form>
+        </Card>
+      </div>
+    );
+  }
+
+  // ---------- 3. Offline One-Time Recovery Code Confirmation ----------
   if (issuedRecoveryCode) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
@@ -156,25 +324,196 @@ export const AuthScreen: React.FC = () => {
     );
   }
 
+  // ---------- Handlers ----------
+  const handleCloudSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setEmailNotice('');
+    setBusy(true);
+    try {
+      const res = await signInWithCloud(email, password);
+      if (!res.ok) {
+        if (res.needsEmailConfirmation) setEmailNotice(res.error ?? '');
+        else setError(res.error ?? 'Could not sign in.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloudSignUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setEmailNotice('');
+    if (!ownerName.trim()) return setError('Agent / Owner Name is required.');
+    if (!agencyName.trim()) return setError('Agency Name is required.');
+    if (!address.trim()) return setError('Address is required.');
+    if (!phone.trim()) return setError('Phone number is required.');
+    if (!email.trim().includes('@')) return setError('Enter a valid email address.');
+    if (password.length < 6) return setError('Password must be at least 6 characters.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
+
+    setBusy(true);
+    try {
+      const res = await signUpWithCloud({
+        agentName: ownerName.trim(),
+        agencyName: agencyName.trim(),
+        address: address.trim(),
+        phone: phone.trim(),
+        email: email.trim(),
+        password,
+      });
+      if (!res.ok) {
+        if (res.needsEmailConfirmation) {
+          setEmailNotice(
+            res.error ??
+              'Confirmation link sent! Verify your email, then return here to Sign In.'
+          );
+          setCloudTab('signin');
+        } else {
+          setError(res.error ?? 'Could not create cloud agency.');
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCloudResetRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setEmailNotice('');
+    setBusy(true);
+    try {
+      const res = await requestCloudPasswordReset(email);
+      if (!res.ok) {
+        setError(res.error ?? 'Could not send reset email.');
+      } else {
+        setOtpSent(true);
+        setEmailNotice(
+          'Password reset email sent. Open the link in your inbox, or enter the 6-digit recovery code below if configured.'
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = await verifyCloudRecoveryOtp(email, otpCode);
+      if (!res.ok) setError(res.error ?? 'Invalid or expired code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLocalCreateAgency = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!agencyName.trim()) return setError('Please enter your agency name.');
+    if (!ownerName.trim()) return setError('Please enter the owner name.');
+    if (username.trim().length < 3) return setError('Username must be at least 3 characters.');
+    if (password.length < 4) return setError('Password must be at least 4 characters.');
+    if (password !== confirmPassword) return setError('Passwords do not match.');
+
+    setBusy(true);
+    try {
+      const res = await createOwnerAccount({
+        agencyName: agencyName.trim(),
+        ownerName: ownerName.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        username: username.trim(),
+        password,
+      });
+      if (!res.ok) {
+        setError(res.error ?? 'Could not create agency account.');
+      } else if (res.recoveryCode) {
+        setIssuedRecoveryCode(res.recoveryCode);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLocalLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!username.trim() || !password) {
+      setError('Enter both username and password.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await login(username.trim(), password);
+      if (!res.ok) {
+        setError(res.error ?? 'Invalid username or password.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLocalRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!username.trim() || !recoveryInput.trim() || newPassword.length < 4) {
+      setError('Enter username, recovery code, and a new password (4+ characters).');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await resetOwnerPasswordWithRecovery(
+        username.trim(),
+        recoveryInput.trim(),
+        newPassword
+      );
+      if (!res.ok) {
+        setError(res.error ?? 'Invalid recovery code.');
+      } else {
+        setLocalMode('login');
+        setPassword('');
+        setRecoveryInput('');
+        setNewPassword('');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showingCloud = cloudConfigured && !useOfflineMode;
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
       <Card className="w-full max-w-lg overflow-hidden shadow-xl">
         <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-6 py-5 text-[var(--ink-primary)]">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-primary)] text-lg font-extrabold text-[var(--ink-on-accent)]">
                 N
               </div>
               <div>
                 <h1 className="text-xl font-bold leading-tight">
-                  {isFirstRun
+                  {showingCloud
+                    ? cloudTab === 'signup'
+                      ? 'Create Cloud Agency'
+                      : cloudTab === 'forgot'
+                      ? 'Reset Password'
+                      : db.settings.agencyNameEn || 'Newspaper Ledger'
+                    : isFirstRun
                     ? 'Create your agency'
-                    : mode === 'recover'
+                    : localMode === 'recover'
                     ? 'Reset Owner Password'
                     : db.settings.agencyNameEn || 'Newspaper Ledger'}
                 </h1>
                 <p className="text-xs text-[var(--ink-secondary)]">
-                  {isFirstRun
+                  {showingCloud
+                    ? 'Multi-device cloud sync with offline protection'
+                    : isFirstRun
                     ? hasExistingData
                       ? 'Your existing records will be kept intact'
                       : 'Offline Newspaper Agency Billing & Inventory'
@@ -183,21 +522,281 @@ export const AuthScreen: React.FC = () => {
               </div>
             </div>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)]">
-              <WifiOff className="h-3 w-3 text-[var(--accent-in)]" />
-              Offline
+              {showingCloud ? (
+                <>
+                  <Cloud className="h-3 w-3 text-[var(--accent-in)]" />
+                  Cloud
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3 w-3 text-[var(--accent-in)]" />
+                  Offline
+                </>
+              )}
             </span>
           </div>
+
+          {cloudConfigured && (
+            <div className="mt-4 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setEmailNotice('');
+                  setUseOfflineMode(false);
+                }}
+                className={`cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                  !useOfflineMode
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                Cloud Account (Sync)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setError('');
+                  setEmailNotice('');
+                  setUseOfflineMode(true);
+                }}
+                className={`cursor-pointer rounded-lg border px-3 py-1 text-xs font-semibold transition ${
+                  useOfflineMode
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                Offline-Only Mode
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="p-6">
+          {emailNotice && (
+            <div className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent-in)]">
+              <MailCheck className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{emailNotice}</span>
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 rounded-lg border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent-due)]">
               {error}
             </div>
           )}
 
-          {isFirstRun ? (
-            <form onSubmit={handleCreateAgency} className="space-y-3.5">
+          {showingCloud ? (
+            <div>
+              <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-1">
+                {(
+                  [
+                    ['signin', 'Sign In'],
+                    ['signup', 'Sign Up'],
+                    ['forgot', 'Forgot'],
+                  ] as Array<[CloudAuthTab, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setCloudTab(id);
+                    }}
+                    className={`cursor-pointer rounded-md py-1.5 text-xs font-bold transition ${
+                      cloudTab === id
+                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {cloudTab === 'signin' && (
+                <form onSubmit={handleCloudSignIn} className="space-y-4">
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Email
+                    <input
+                      type="email"
+                      required
+                      autoFocus
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="owner@agency.com"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
+                    />
+                  </label>
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Password
+                    <div className="relative mt-1">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Enter password"
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-11 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="cursor-pointer absolute right-2.5 top-3 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      >
+                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                      </button>
+                    </div>
+                  </label>
+                  <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+                    {busy ? 'Signing in...' : 'Sign In with Cloud Sync'}
+                  </Button>
+                </form>
+              )}
+
+              {cloudTab === 'signup' && (
+                <form onSubmit={handleCloudSignUp} className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Agent Name *
+                      <input
+                        type="text"
+                        required
+                        value={ownerName}
+                        onChange={(e) => setOwnerName(e.target.value)}
+                        placeholder="Your full name"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Agency Name *
+                      <input
+                        type="text"
+                        required
+                        value={agencyName}
+                        onChange={(e) => setAgencyName(e.target.value)}
+                        placeholder="e.g. City News Agency"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Phone *
+                      <input
+                        type="text"
+                        required
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="Mobile number"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Email *
+                      <input
+                        type="email"
+                        required
+                        autoComplete="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="owner@agency.com"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Address *
+                    <input
+                      type="text"
+                      required
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="Agency street address"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                    />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Password *
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="6+ characters"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Confirm Password *
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repeat password"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  </div>
+                  <Button type="submit" variant="primary" size="lg" className="mt-1 w-full" disabled={busy}>
+                    {busy ? 'Creating Agency...' : 'Create Owner Cloud Agency'}
+                  </Button>
+                </form>
+              )}
+
+              {cloudTab === 'forgot' && (
+                <div className="space-y-4">
+                  <form onSubmit={handleCloudResetRequest} className="space-y-3">
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Registered Email
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="owner@agency.com"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+                      {busy ? 'Sending...' : otpSent ? 'Resend Reset Email' : 'Send Reset Email'}
+                    </Button>
+                  </form>
+
+                  <form
+                    onSubmit={handleVerifyOtp}
+                    className="space-y-3 border-t border-[var(--border-ledger)] pt-4"
+                  >
+                    <div className="text-xs font-semibold text-[var(--ink-muted)]">
+                      Optional — Verify 6-Digit Email OTP Code
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={otpCode}
+                        onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="123456"
+                        className="tabular-nums flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-base tracking-widest text-[var(--ink-primary)]"
+                      />
+                      <Button type="submit" variant="secondary" disabled={busy || otpCode.length !== 6}>
+                        Verify OTP
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              )}
+            </div>
+          ) : isFirstRun ? (
+            <form onSubmit={handleLocalCreateAgency} className="space-y-3.5">
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
                   Agency Name *
@@ -297,8 +896,8 @@ export const AuthScreen: React.FC = () => {
                 {busy ? 'Creating Account...' : 'Create Agency & Owner Account'}
               </Button>
             </form>
-          ) : mode === 'login' ? (
-            <form onSubmit={handleLogin} className="space-y-4">
+          ) : localMode === 'login' ? (
+            <form onSubmit={handleLocalLogin} className="space-y-4">
               <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
                 Username
                 <input
@@ -343,7 +942,7 @@ export const AuthScreen: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setError('');
-                    setMode('recover');
+                    setLocalMode('recover');
                   }}
                   className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-medium text-[var(--accent-primary)] hover:underline"
                 >
@@ -353,7 +952,7 @@ export const AuthScreen: React.FC = () => {
               </div>
             </form>
           ) : (
-            <form onSubmit={handleRecovery} className="space-y-4">
+            <form onSubmit={handleLocalRecovery} className="space-y-4">
               <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
                 Owner Username
                 <input
@@ -390,7 +989,7 @@ export const AuthScreen: React.FC = () => {
                   className="flex-1"
                   onClick={() => {
                     setError('');
-                    setMode('login');
+                    setLocalMode('login');
                   }}
                 >
                   Back

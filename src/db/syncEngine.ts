@@ -115,6 +115,8 @@ export interface SyncEngineOptions {
   isOnline?: () => boolean;
   now?: () => Date;
   pageSize?: number;
+  /** Silent callback fired when pulled remote rows/server versions are saved to IndexedDB. */
+  onRemoteDbApplied?: (nextDb: LedgerDatabase) => void;
 }
 
 /** Parent table -> child tables for FK-safe push ordering on upsert (reversed on delete). */
@@ -378,7 +380,7 @@ export async function enqueueChangesForSync(
       if (changedFields.length === 0) continue;
 
       const payload: Record<string, unknown> = { ...nextRow, agencyId: opts.agencyId };
-      if (table === 'employeeSupplies') {
+      if (table === 'employeeSupplies' || table === 'employeeReturns') {
         payload._prevQuantity = Number(prevRow.quantity ?? 0);
       }
 
@@ -400,12 +402,20 @@ export async function enqueueChangesForSync(
     // Soft-deleted (removed from local active array)
     for (const [id, prevRow] of prevMap.entries()) {
       if (nextMap.has(id)) continue;
+      const deletePayload: Record<string, unknown> = {
+        ...prevRow,
+        agencyId: opts.agencyId,
+        deletedAt: now,
+      };
+      if (table === 'employeeSupplies' || table === 'employeeReturns') {
+        deletePayload._prevQuantity = Number(prevRow.quantity ?? 0);
+      }
       items.push(
         buildOutboxItem({
           table,
           recordId: id,
           operation: 'delete',
-          payload: { ...prevRow, agencyId: opts.agencyId, deletedAt: now },
+          payload: deletePayload,
           baseVersion: typeof prevRow.version === 'number' ? prevRow.version : 1,
           now,
         })
@@ -454,6 +464,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         : true,
     now = () => new Date(),
     pageSize = SYNC_PULL_PAGE_SIZE,
+    onRemoteDbApplied,
   } = options;
 
   let running = false;
@@ -859,6 +870,7 @@ export function createSyncEngine(options: SyncEngineOptions): SyncEngine {
         if (!saveRes.ok) {
           return { ...result, status: 'error', message: saveRes.error };
         }
+        onRemoteDbApplied?.(localDb);
       }
 
       if (result.status === 'error') {

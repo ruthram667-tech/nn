@@ -7,12 +7,15 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Cloud,
   DatabaseBackup,
   Home,
   LogOut,
   MoreHorizontal,
   PackagePlus,
   Receipt,
+  RefreshCw,
+  ShieldAlert,
   Sparkles,
   UserRound,
   Users,
@@ -26,6 +29,7 @@ import type { ScreenId } from './domain/types';
 import { STRINGS, weekdayLabel } from './i18n/strings';
 import { AppProvider, OWNER_ONLY_SCREENS, useApp } from './state/AppContext';
 import { Badge, Button, ToastStack } from './components/ui';
+import { CloudSyncModal } from './components/CloudSyncPanel';
 import { RecoveryScreen } from './components/RecoveryScreen';
 import { AuthScreen } from './screens/AuthScreen';
 import { SetupWizardScreen } from './screens/SetupWizardScreen';
@@ -116,9 +120,27 @@ const AppShell: React.FC = () => {
     recoverFromDatabase,
     resetCorruptStorage,
     logout,
+    cloudConfigured,
+    cloudSession,
+    headerSyncState,
+    pendingOutboxCount,
+    conflictOutboxItems,
+    syncModalOpen,
+    setSyncModalOpen,
+    syncNow,
   } = useApp();
 
   const [moreOpen, setMoreOpen] = useState(false);
+
+  const handleLogoutClick = () => {
+    if (cloudSession && pendingOutboxCount > 0) {
+      const ok = window.confirm(
+        `You have ${pendingOutboxCount} unsynced change(s) stored safely on this device. Signing out will NOT erase local data, but pending changes will wait until you sign back in. Sign out now?`
+      );
+      if (!ok) return;
+    }
+    logout();
+  };
 
   // Wait for async IndexedDB hydration before rendering Auth/Wizard so returning users never flash "Create Agency"
   if (isLoading) {
@@ -266,8 +288,17 @@ const AppShell: React.FC = () => {
         <div className="space-y-2.5 border-t border-[var(--border-ledger)] px-4 py-3.5 text-xs text-[var(--ink-secondary)]">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
-              <WifiOff className="h-3.5 w-3.5 text-[var(--accent-in)]" />
-              Offline
+              {cloudSession ? (
+                <>
+                  <Cloud className="h-3.5 w-3.5 text-[var(--accent-in)]" />
+                  Cloud
+                </>
+              ) : (
+                <>
+                  <WifiOff className="h-3.5 w-3.5 text-[var(--accent-in)]" />
+                  Offline
+                </>
+              )}
             </span>
             <Badge tone="primary">
               {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
@@ -275,7 +306,7 @@ const AppShell: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={logout}
+            onClick={handleLogoutClick}
             className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]"
           >
             <LogOut className="h-4 w-4" />
@@ -288,6 +319,14 @@ const AppShell: React.FC = () => {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-sm sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
+            <div className="mr-1 hidden min-w-0 flex-col leading-tight sm:flex">
+              <span className="max-w-[200px] truncate text-sm font-bold text-[var(--ink-primary)]">
+                {cloudSession?.agencyName || db.settings.agencyNameEn || STRINGS.appName}
+              </span>
+              <span className="max-w-[200px] truncate text-[11px] font-medium text-[var(--ink-muted)]">
+                {currentUser.displayName}
+              </span>
+            </div>
             <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] p-0.5">
               <button
                 type="button"
@@ -333,6 +372,56 @@ const AppShell: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            {cloudConfigured && cloudSession && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (headerSyncState === 'error') {
+                    void syncNow({ ignoreBackoff: true });
+                  }
+                  setSyncModalOpen(true);
+                }}
+                title="Open Cloud Sync & Conflict Review"
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                  headerSyncState === 'synced'
+                    ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
+                    : headerSyncState === 'syncing'
+                    ? 'animate-pulse border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                    : headerSyncState === 'conflict'
+                    ? 'border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
+                    : headerSyncState === 'error'
+                    ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {headerSyncState === 'syncing' ? (
+                  <>
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>Syncing ({pendingOutboxCount})</span>
+                  </>
+                ) : headerSyncState === 'conflict' ? (
+                  <>
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    <span>Conflicts ({conflictOutboxItems.length})</span>
+                  </>
+                ) : headerSyncState === 'error' ? (
+                  <>
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    <span>Sync Error</span>
+                  </>
+                ) : headerSyncState === 'offline' ? (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5" />
+                    <span>Offline</span>
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>Synced</span>
+                  </>
+                )}
+              </button>
+            )}
             <span
               title={saveStatus === 'error' ? saveError ?? 'Save failed' : undefined}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
@@ -356,7 +445,7 @@ const AppShell: React.FC = () => {
             </span>
             <button
               type="button"
-              onClick={logout}
+              onClick={handleLogoutClick}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] lg:hidden"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -464,6 +553,7 @@ const AppShell: React.FC = () => {
         </div>
       )}
 
+      <CloudSyncModal open={syncModalOpen} onClose={() => setSyncModalOpen(false)} />
       <ToastStack />
     </div>
   );

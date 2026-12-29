@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   BookOpen,
+  Cloud,
   DatabaseBackup,
   Download,
   History,
@@ -29,8 +30,9 @@ import { STRINGS } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { downloadSnapshotJson } from '../utils/export';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
+import { CloudSyncPanel } from '../components/CloudSyncPanel';
 
-type SetupTab = 'backup' | 'extras' | 'users' | 'rules' | 'audit' | 'guide';
+type SetupTab = 'backup' | 'sync' | 'extras' | 'users' | 'rules' | 'audit' | 'guide';
 
 export const SettingsScreen: React.FC = () => {
   const {
@@ -48,6 +50,7 @@ export const SettingsScreen: React.FC = () => {
     clearAllData,
     setActiveScreen,
     notify,
+    conflictOutboxItems,
   } = useApp();
 
   const [tab, setTab] = useState<SetupTab>('backup');
@@ -120,6 +123,7 @@ export const SettingsScreen: React.FC = () => {
             {(
               [
                 ['backup', DatabaseBackup, 'Backup'],
+                ['sync', Cloud, conflictOutboxItems.length > 0 ? `Cloud Sync (${conflictOutboxItems.length})` : 'Cloud Sync'],
                 ['extras', Sparkles, 'Extras'],
                 ['users', UserCog, 'Staff Users'],
                 ['rules', SlidersHorizontal, 'Preferences'],
@@ -254,6 +258,8 @@ export const SettingsScreen: React.FC = () => {
           </Card>
         </div>
       )}
+
+      {tab === 'sync' && <CloudSyncPanel showStaffCreateForm={true} />}
 
       {tab === 'extras' && (
         <div className="space-y-4">

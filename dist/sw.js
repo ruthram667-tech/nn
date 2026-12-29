@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tn-news-agency-v5';
+const CACHE_NAME = 'tn-news-agency-v6';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -20,6 +20,16 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  // Never cache Supabase Auth / PostgREST / Edge Functions / Realtime requests
+  if (
+    url.hostname.endsWith('.supabase.co') ||
+    url.pathname.startsWith('/auth/v1/') ||
+    url.pathname.startsWith('/rest/v1/') ||
+    url.pathname.startsWith('/functions/v1/') ||
+    url.pathname.startsWith('/realtime/v1/')
+  ) {
+    return;
+  }
   if (url.origin !== self.location.origin) return;
 
   const isNavigation =

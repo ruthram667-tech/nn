@@ -18,6 +18,7 @@ import type {
   RateRule,
   SalaryAdvance,
   ScreenId,
+  SyncOutboxItem,
   UserRole,
 } from '../domain/types';
 import {
@@ -38,9 +39,47 @@ import { OWNER_ONLY_SCREENS, canAccessScreen } from '../domain/permissions';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
 import { clearAllStorage, getTodayISO } from '../db/storage';
+import {
+  createSupabaseSyncTransport,
+  getSupabaseClient,
+  isCloudSyncConfigured,
+} from '../db/supabaseClient';
+import {
+  cloudCreateStaffAccount,
+  cloudRefreshSessionIfOnline,
+  cloudRequestPasswordReset,
+  cloudSessionToAuthUser,
+  cloudSignIn,
+  cloudSignOut,
+  cloudSignUpOwner,
+  cloudUpdatePassword,
+  cloudVerifyRecoveryOtp,
+  readCachedCloudSession,
+  writeCachedCloudSession,
+  type CachedCloudSession,
+} from '../db/supabaseAuth';
+import {
+  createSyncEngine,
+  createSyncLifecycleController,
+  enqueueChangesForSync,
+} from '../db/syncEngine';
+import {
+  evaluateAgencyIsolation,
+  queueAllLocalDataForCloudUpload,
+  resolveConflictKeepServer,
+  resolveConflictRetryLocal,
+  type AgencyIsolationAction,
+} from '../db/cloudSyncHelpers';
 import { downloadJsonBackup } from '../utils/export';
 
 export { OWNER_ONLY_SCREENS };
+
+export type HeaderSyncState = 'offline' | 'syncing' | 'synced' | 'error' | 'conflict';
+
+export interface PendingAgencySwitch {
+  session: CachedCloudSession;
+  reason: AgencyIsolationAction;
+}
 
 const SESSION_USER_KEY = 'tn_news_agency_session_user_v3';
 
@@ -189,6 +228,45 @@ interface AppContextValue {
   restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => Promise<void>;
   removeDuplicateData: () => Promise<number>;
   clearAllData: () => Promise<void>;
+  // Cloud Sync (Phase 9D — inactive when Supabase env vars are unset)
+  cloudConfigured: boolean;
+  cloudSession: CachedCloudSession | null;
+  pendingAgencySwitch: PendingAgencySwitch | null;
+  isPasswordRecovery: boolean;
+  headerSyncState: HeaderSyncState;
+  outboxItems: SyncOutboxItem[];
+  pendingOutboxCount: number;
+  conflictOutboxItems: SyncOutboxItem[];
+  lastSyncedAt: string | null;
+  lastSyncError: string | null;
+  syncModalOpen: boolean;
+  setSyncModalOpen: (open: boolean) => void;
+  signInWithCloud: (email: string, password: string) => Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }>;
+  signUpWithCloud: (params: {
+    agentName: string;
+    agencyName: string;
+    address: string;
+    phone: string;
+    email: string;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }>;
+  confirmAgencyAttachLocal: () => Promise<void>;
+  confirmAgencyReplaceLocal: () => Promise<void>;
+  cancelPendingAgencySwitch: () => Promise<void>;
+  requestCloudPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyCloudRecoveryOtp: (email: string, token: string) => Promise<{ ok: boolean; error?: string }>;
+  completeCloudPasswordReset: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
+  createCloudStaffAccount: (params: {
+    displayName: string;
+    email: string;
+    phone?: string;
+    password: string;
+  }) => Promise<{ ok: boolean; error?: string; email?: string }>;
+  syncNow: (opts?: { ignoreBackoff?: boolean }) => Promise<void>;
+  keepServerForConflict: (item: SyncOutboxItem) => Promise<void>;
+  retryLocalForConflict: (item: SyncOutboxItem) => Promise<{ ok: boolean; error?: string }>;
+  dismissForbiddenItem: (itemId: string) => Promise<void>;
+  downloadEmergencyJsonBackup: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -267,17 +345,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const autoBackupDoneRef = useRef(false);
   const isHydratedRef = useRef(false);
   const skipNextSaveDbRef = useRef<LedgerDatabase | null>(null);
+  const lastPersistedDbRef = useRef<LedgerDatabase | null>(null);
+  const silentRemoteDbsRef = useRef<WeakSet<LedgerDatabase>>(new WeakSet());
   const pendingSaveDbRef = useRef<LedgerDatabase | null>(null);
   const isWritingRef = useRef(false);
   const lastSaveErrorRef = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const syncDebounceRef = useRef<number | null>(null);
+
+  // Cloud Auth & Sync state (remains completely inactive when Supabase env vars are unset)
+  const cloudConfigured = useMemo(() => isCloudSyncConfigured(), []);
+  const [cloudSession, setCloudSession] = useState<CachedCloudSession | null>(() =>
+    isCloudSyncConfigured() ? readCachedCloudSession() : null
+  );
+  const [pendingAgencySwitch, setPendingAgencySwitch] = useState<PendingAgencySwitch | null>(null);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
+  const [outboxItems, setOutboxItems] = useState<SyncOutboxItem[]>([]);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [lastSyncRunStatus, setLastSyncRunStatus] = useState<'idle' | 'synced' | 'offline' | 'error' | 'conflict'>('idle');
+  const [isBrowserOnline, setIsBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true
+  );
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
 
   const currentUser = useMemo(() => {
+    if (cloudSession) {
+      return cloudSessionToAuthUser(cloudSession);
+    }
     if (!sessionUserId) return null;
     return db.users.find((u) => u.id === sessionUserId && u.active) ?? null;
-  }, [db.users, sessionUserId]);
+  }, [cloudSession, db.users, sessionUserId]);
 
   const isOwner = currentUser?.role === 'owner';
+
+  const pendingOutboxCount = useMemo(
+    () => outboxItems.filter((i) => i.status === 'pending' || i.status === 'syncing' || i.status === 'error').length,
+    [outboxItems]
+  );
+
+  const conflictOutboxItems = useMemo(
+    () => outboxItems.filter((i) => i.status === 'conflict' || i.status === 'forbidden'),
+    [outboxItems]
+  );
+
+  const headerSyncState: HeaderSyncState = useMemo(() => {
+    if (isSyncing) return 'syncing';
+    if (conflictOutboxItems.length > 0) return 'conflict';
+    if (!isBrowserOnline || lastSyncRunStatus === 'offline') return 'offline';
+    if (lastSyncRunStatus === 'error') return 'error';
+    return 'synced';
+  }, [conflictOutboxItems.length, isBrowserOnline, isSyncing, lastSyncRunStatus]);
+
+  const refreshOutboxState = useCallback(async () => {
+    const items = await localLedgerRepository.listOutboxItems();
+    setOutboxItems(items);
+  }, []);
+
+  const syncEngineRef = useRef<ReturnType<typeof createSyncEngine> | null>(null);
+  const cloudSessionRef = useRef<CachedCloudSession | null>(cloudSession);
+  useEffect(() => {
+    cloudSessionRef.current = cloudSession;
+  }, [cloudSession]);
 
   const setActiveScreen = useCallback(
     (screen: ScreenId) => {
@@ -327,10 +457,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       isHydratedRef.current = true;
       skipNextSaveDbRef.current = res.db;
+      lastPersistedDbRef.current = res.db;
       setLoadError(null);
       setCorruptRawData(null);
       setDb(res.db);
       setBackups(loadedBackups);
+      void refreshOutboxState();
       setSaveStatus('saved');
       setSaveError(null);
       setIsLoading(false);
@@ -354,6 +486,111 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [notify]);
 
+  // Listen for online/offline browser transitions and Supabase PASSWORD_RECOVERY events
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsBrowserOnline(true);
+    const onOffline = () => setIsBrowserOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    let unsubAuth: (() => void) | undefined;
+    if (cloudConfigured) {
+      const client = getSupabaseClient();
+      if (client) {
+        const { data } = client.auth.onAuthStateChange((event) => {
+          if (event === 'PASSWORD_RECOVERY') {
+            setIsPasswordRecovery(true);
+          }
+        });
+        unsubAuth = () => data.subscription.unsubscribe();
+      }
+      // Refresh cached cloud session silently when online; keep cached role/agency if offline
+      const cached = readCachedCloudSession();
+      if (cached) {
+        void cloudRefreshSessionIfOnline(cached).then((fresh) => {
+          if (fresh) {
+            setCloudSession(fresh);
+          }
+        });
+      }
+    }
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      unsubAuth?.();
+    };
+  }, [cloudConfigured]);
+
+  const syncNow = useCallback(
+    async (opts?: { ignoreBackoff?: boolean }) => {
+      const engine = syncEngineRef.current;
+      if (!cloudConfigured || !cloudSessionRef.current || !engine) return;
+      if (engine.isRunning()) return;
+      setIsSyncing(true);
+      try {
+        const res = await engine.syncNow(opts);
+        setLastSyncRunStatus(res.status);
+        if (res.status === 'synced') {
+          setLastSyncedAt(new Date().toISOString());
+          setLastSyncError(null);
+        } else if (res.status === 'error') {
+          setLastSyncError(res.message ?? 'Sync failed. Will retry automatically.');
+        } else if (res.status === 'conflict') {
+          setLastSyncError(
+            res.forbidden > 0
+              ? 'One or more changes were blocked by account permissions.'
+              : 'One or more changes conflicted with another device.'
+          );
+        }
+        await refreshOutboxState();
+      } finally {
+        setIsSyncing(false);
+      }
+    },
+    [cloudConfigured, refreshOutboxState]
+  );
+
+  // Create & manage sync engine lifecycle strictly when configured + authenticated
+  useEffect(() => {
+    if (!cloudConfigured || !cloudSession || isLoading || loadError !== null) {
+      syncEngineRef.current = null;
+      return;
+    }
+    const client = getSupabaseClient();
+    if (!client) {
+      syncEngineRef.current = null;
+      return;
+    }
+    const transport = createSupabaseSyncTransport(client, cloudSession.agencyId);
+    const engine = createSyncEngine({
+      repository: localLedgerRepository,
+      transport,
+      agencyId: cloudSession.agencyId,
+      userRole: cloudSession.role,
+      onRemoteDbApplied: (remoteDb) => {
+        // Silent apply: never re-enqueue pulled rows or trigger echo save loop!
+        silentRemoteDbsRef.current.add(remoteDb);
+        skipNextSaveDbRef.current = remoteDb;
+        lastPersistedDbRef.current = remoteDb;
+        setDb(remoteDb);
+      },
+    });
+    syncEngineRef.current = engine;
+    const disposeLifecycle = createSyncLifecycleController(engine);
+    void syncNow({ ignoreBackoff: true });
+
+    return () => {
+      disposeLifecycle();
+      if (syncDebounceRef.current) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
+      syncEngineRef.current = null;
+    };
+  }, [cloudConfigured, cloudSession, isLoading, loadError, syncNow]);
+
   const flushPendingSaves = useCallback(async () => {
     if (isWritingRef.current) return;
     isWritingRef.current = true;
@@ -362,6 +599,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const target = pendingSaveDbRef.current;
         pendingSaveDbRef.current = null;
         if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        const prevPersisted = lastPersistedDbRef.current;
+        const isSilentRemote = silentRemoteDbsRef.current.has(target);
         setSaveStatus('saving');
         const saveRes = await localLedgerRepository.saveDatabase(target);
         if (!saveRes.ok) {
@@ -373,6 +612,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           continue;
         }
+        lastPersistedDbRef.current = target;
+        if (isSilentRemote) {
+          silentRemoteDbsRef.current.delete(target);
+        } else if (cloudConfigured && cloudSessionRef.current && prevPersisted) {
+          const queued = await enqueueChangesForSync(
+            prevPersisted,
+            target,
+            localLedgerRepository,
+            { enabled: true, agencyId: cloudSessionRef.current.agencyId }
+          );
+          if (queued > 0) {
+            await refreshOutboxState();
+            if (syncDebounceRef.current) window.clearTimeout(syncDebounceRef.current);
+            syncDebounceRef.current = window.setTimeout(() => {
+              void syncNow();
+            }, 900);
+          }
+        }
         if (pendingSaveDbRef.current === null) {
           lastSaveErrorRef.current = null;
           setSaveError(null);
@@ -382,7 +639,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } finally {
       isWritingRef.current = false;
     }
-  }, [notify]);
+  }, [cloudConfigured, notify, refreshOutboxState, syncNow]);
 
   // Persist DB on every change via serialized async IndexedDB writes.
   // Never write before hydration finishes or while in recovery mode.
@@ -486,6 +743,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     isHydratedRef.current = true;
     skipNextSaveDbRef.current = res.db;
+    lastPersistedDbRef.current = res.db;
     setLoadError(null);
     setCorruptRawData(null);
     setDb(res.db);
@@ -519,6 +777,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       isHydratedRef.current = true;
       skipNextSaveDbRef.current = restored;
+      lastPersistedDbRef.current = restored;
       setLoadError(null);
       setCorruptRawData(null);
       setDb(restored);
@@ -551,6 +810,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearAllStorage();
     isHydratedRef.current = true;
     skipNextSaveDbRef.current = empty;
+    lastPersistedDbRef.current = empty;
     setLoadError(null);
     setCorruptRawData(null);
     setDb(empty);
@@ -648,6 +908,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logout = useCallback(() => {
+    const activeCloud = cloudSessionRef.current;
+    if (activeCloud) {
+      if (syncDebounceRef.current) {
+        window.clearTimeout(syncDebounceRef.current);
+        syncDebounceRef.current = null;
+      }
+      setCloudSession(null);
+      setPendingAgencySwitch(null);
+      setSyncModalOpen(false);
+      setLastSyncRunStatus('idle');
+      setLastSyncError(null);
+      // Do NOT clear IndexedDB on sign out so offline/pending records stay safe.
+      void cloudSignOut();
+      setActiveScreenRaw('dashboard');
+      return;
+    }
     const actor = currentUser?.username;
     setSessionUserId(null);
     writeSessionUserId(null);
@@ -666,6 +942,223 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
     }
   }, [currentUser?.username]);
+
+  // ---------------- CLOUD AUTH & AGENCY ISOLATION (PHASE 9D) ----------------
+  const finalizeCloudSessionActivation = useCallback(
+    async (session: CachedCloudSession) => {
+      writeCachedCloudSession(session);
+      setPendingAgencySwitch(null);
+      setCloudSession(session);
+      setActiveScreenRaw('dashboard');
+      if (db.agencyId !== session.agencyId || !db.setupCompleted) {
+        const nextDb: LedgerDatabase = {
+          ...db,
+          agencyId: session.agencyId,
+          setupCompleted: true,
+          settings: {
+            ...db.settings,
+            agencyNameEn: session.agencyName || db.settings.agencyNameEn,
+            agencyNameTa: session.agencyName || db.settings.agencyNameTa,
+          },
+        };
+        const saveRes = await localLedgerRepository.saveDatabase(nextDb);
+        if (saveRes.ok) {
+          silentRemoteDbsRef.current.add(nextDb);
+          skipNextSaveDbRef.current = nextDb;
+          lastPersistedDbRef.current = nextDb;
+          setDb(nextDb);
+        }
+      }
+      await refreshOutboxState();
+    },
+    [db, refreshOutboxState]
+  );
+
+  const handleCloudAuthSuccess = useCallback(
+    async (session: CachedCloudSession) => {
+      const check = evaluateAgencyIsolation(db, session.agencyId);
+      if (check === 'safe_same_agency' || check === 'safe_empty_local') {
+        await finalizeCloudSessionActivation(session);
+        return;
+      }
+      // Pause activation until user explicitly confirms (never silently merge two agencies!)
+      writeCachedCloudSession(null);
+      setPendingAgencySwitch({ session, reason: check });
+    },
+    [db, finalizeCloudSessionActivation]
+  );
+
+  const signInWithCloud: AppContextValue['signInWithCloud'] = useCallback(
+    async (email, password) => {
+      const res = await cloudSignIn(email, password);
+      if (!res.ok) return res;
+      await handleCloudAuthSuccess(res.session);
+      return { ok: true };
+    },
+    [handleCloudAuthSuccess]
+  );
+
+  const signUpWithCloud: AppContextValue['signUpWithCloud'] = useCallback(
+    async (params) => {
+      const res = await cloudSignUpOwner(params);
+      if (!res.ok) return res;
+      await handleCloudAuthSuccess(res.session);
+      return { ok: true };
+    },
+    [handleCloudAuthSuccess]
+  );
+
+  const confirmAgencyAttachLocal = useCallback(async () => {
+    if (!pendingAgencySwitch || pendingAgencySwitch.reason !== 'confirm_attach_local') return;
+    if (pendingAgencySwitch.session.role !== 'owner') return;
+    const { session } = pendingAgencySwitch;
+    const { db: taggedDb, queuedCount } = await queueAllLocalDataForCloudUpload(
+      { ...db, setupCompleted: true },
+      session.agencyId,
+      localLedgerRepository
+    );
+    const saveRes = await localLedgerRepository.saveDatabase(taggedDb, { forceFullWrite: true });
+    if (!saveRes.ok) {
+      notify(`Could not prepare local data for upload: ${saveRes.error}`, 'danger');
+      return;
+    }
+    silentRemoteDbsRef.current.add(taggedDb);
+    skipNextSaveDbRef.current = taggedDb;
+    lastPersistedDbRef.current = taggedDb;
+    setDb(taggedDb);
+    writeCachedCloudSession(session);
+    setPendingAgencySwitch(null);
+    setCloudSession(session);
+    setActiveScreenRaw('dashboard');
+    await refreshOutboxState();
+    notify(`Queued ${queuedCount} local record(s) for upload to ${session.agencyName}.`, 'info');
+  }, [db, notify, pendingAgencySwitch, refreshOutboxState]);
+
+  const confirmAgencyReplaceLocal = useCallback(async () => {
+    if (!pendingAgencySwitch) return;
+    const { session } = pendingAgencySwitch;
+    const clearRes = await localLedgerRepository.clearAll();
+    if (!clearRes.ok) {
+      notify(`Failed to clear local view: ${clearRes.error}`, 'danger');
+      return;
+    }
+    const empty = createEmptyDatabase();
+    const freshDb: LedgerDatabase = {
+      ...empty,
+      agencyId: session.agencyId,
+      setupCompleted: true,
+      settings: {
+        ...empty.settings,
+        agencyNameEn: session.agencyName,
+        agencyNameTa: session.agencyName,
+      },
+    };
+    const saveRes = await localLedgerRepository.saveDatabase(freshDb, { forceFullWrite: true });
+    if (!saveRes.ok) {
+      notify(`Failed to initialize cloud agency view: ${saveRes.error}`, 'danger');
+      return;
+    }
+    silentRemoteDbsRef.current.add(freshDb);
+    skipNextSaveDbRef.current = freshDb;
+    lastPersistedDbRef.current = freshDb;
+    setDb(freshDb);
+    setBackups([]);
+    setOutboxItems([]);
+    setLastSyncedAt(null);
+    setLastSyncError(null);
+    writeCachedCloudSession(session);
+    setPendingAgencySwitch(null);
+    setCloudSession(session);
+    setActiveScreenRaw('dashboard');
+    notify(`Switched to cloud agency "${session.agencyName}". Syncing records...`, 'info');
+  }, [notify, pendingAgencySwitch]);
+
+  const cancelPendingAgencySwitch = useCallback(async () => {
+    setPendingAgencySwitch(null);
+    await cloudSignOut();
+  }, []);
+
+  const requestCloudPasswordReset: AppContextValue['requestCloudPasswordReset'] = useCallback(
+    (email) => cloudRequestPasswordReset(email),
+    []
+  );
+
+  const verifyCloudRecoveryOtp: AppContextValue['verifyCloudRecoveryOtp'] = useCallback(
+    async (email, token) => {
+      const res = await cloudVerifyRecoveryOtp(email, token);
+      if (res.ok) setIsPasswordRecovery(true);
+      return res;
+    },
+    []
+  );
+
+  const completeCloudPasswordReset: AppContextValue['completeCloudPasswordReset'] = useCallback(
+    async (newPassword) => {
+      const res = await cloudUpdatePassword(newPassword);
+      if (res.ok) {
+        setIsPasswordRecovery(false);
+        notify('Password updated. You can sign in with your new password.', 'success');
+      }
+      return res;
+    },
+    [notify]
+  );
+
+  const createCloudStaffAccountHandler: AppContextValue['createCloudStaffAccount'] = useCallback(
+    async (params) => {
+      if (!isOwner) return { ok: false, error: 'Only the Owner can create cloud Staff accounts.' };
+      const res = await cloudCreateStaffAccount(params);
+      if (res.ok) notify(`Cloud Staff account created (${res.email}).`, 'success');
+      return res;
+    },
+    [isOwner, notify]
+  );
+
+  const keepServerForConflict = useCallback(
+    async (item: SyncOutboxItem) => {
+      const nextDb = await resolveConflictKeepServer(item, db, localLedgerRepository);
+      if (nextDb !== db) {
+        const saveRes = await localLedgerRepository.saveDatabase(nextDb);
+        if (!saveRes.ok) {
+          notify(`Could not apply server value: ${saveRes.error}`, 'danger');
+          return;
+        }
+        silentRemoteDbsRef.current.add(nextDb);
+        skipNextSaveDbRef.current = nextDb;
+        lastPersistedDbRef.current = nextDb;
+        setDb(nextDb);
+      }
+      await refreshOutboxState();
+      notify('Accepted server value and cleared conflict.', 'success');
+    },
+    [db, notify, refreshOutboxState]
+  );
+
+  const retryLocalForConflict = useCallback(
+    async (item: SyncOutboxItem) => {
+      const res = await resolveConflictRetryLocal(item, localLedgerRepository);
+      if (!res.ok) return res;
+      await refreshOutboxState();
+      void syncNow({ ignoreBackoff: true });
+      notify('Re-queued local value for sync.', 'info');
+      return { ok: true };
+    },
+    [notify, refreshOutboxState, syncNow]
+  );
+
+  const dismissForbiddenItem = useCallback(
+    async (itemId: string) => {
+      await localLedgerRepository.removeOutboxItems([itemId]);
+      await refreshOutboxState();
+      notify('Dismissed blocked entry.', 'info');
+    },
+    [notify, refreshOutboxState]
+  );
+
+  const downloadEmergencyJsonBackup = useCallback(() => {
+    downloadJsonBackup(db, 'manual');
+    notify('JSON backup downloaded.', 'success');
+  }, [db, notify]);
 
   const resetOwnerPasswordWithRecovery: AppContextValue['resetOwnerPasswordWithRecovery'] =
     useCallback(
@@ -2607,6 +3100,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       skipNextSaveDbRef.current = restored;
+      lastPersistedDbRef.current = restored;
       setSaveStatus('saved');
       setSaveError(null);
       lastSaveErrorRef.current = null;
@@ -2708,6 +3202,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     clearAllStorage();
     skipNextSaveDbRef.current = resetDb;
+    lastPersistedDbRef.current = resetDb;
     setDb(resetDb);
     setBackups([]);
     setSelectedDate(getTodayISO());
@@ -2850,6 +3345,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     restoreFromDatabase,
     removeDuplicateData,
     clearAllData,
+    cloudConfigured,
+    cloudSession,
+    pendingAgencySwitch,
+    isPasswordRecovery,
+    headerSyncState,
+    outboxItems,
+    pendingOutboxCount,
+    conflictOutboxItems,
+    lastSyncedAt,
+    lastSyncError,
+    syncModalOpen,
+    setSyncModalOpen,
+    signInWithCloud,
+    signUpWithCloud,
+    confirmAgencyAttachLocal,
+    confirmAgencyReplaceLocal,
+    cancelPendingAgencySwitch,
+    requestCloudPasswordReset,
+    verifyCloudRecoveryOtp,
+    completeCloudPasswordReset,
+    createCloudStaffAccount: createCloudStaffAccountHandler,
+    syncNow,
+    keepServerForConflict,
+    retryLocalForConflict,
+    dismissForbiddenItem,
+    downloadEmergencyJsonBackup,
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
