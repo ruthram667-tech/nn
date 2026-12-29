@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
-import { computeCashBookSummary, computeExtrasSummary, formatDateIN, getMonthEndISO } from '../domain/calculations';
+import {
+  computeCashBookOpeningForDate,
+  computeCashBookSummary,
+  computeExtrasSummary,
+  formatDateIN,
+  getMonthEndISO,
+} from '../domain/calculations';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type { CashBookEntry, CashBookHead } from '../domain/types';
 import { STRINGS, headLabel } from '../i18n/strings';
@@ -49,14 +55,19 @@ export const CashBookScreen: React.FC = () => {
     [db.cashEntries, fromDate, toDate, filterHeadId]
   );
 
-  const summary = useMemo(
+  const periodOpeningPaise = useMemo(
     () =>
-      computeCashBookSummary(
-        filteredEntries,
-        db.cashHeads,
-        db.settings.cashBookOpeningBalancePaise
+      computeCashBookOpeningForDate(
+        fromDate,
+        db.settings.cashBookOpeningBalancePaise,
+        db.cashEntries
       ),
-    [filteredEntries, db.cashHeads, db.settings.cashBookOpeningBalancePaise]
+    [fromDate, db.settings.cashBookOpeningBalancePaise, db.cashEntries]
+  );
+
+  const summary = useMemo(
+    () => computeCashBookSummary(filteredEntries, db.cashHeads, periodOpeningPaise),
+    [filteredEntries, db.cashHeads, periodOpeningPaise]
   );
 
   const handleSubmitEntry = (e: React.FormEvent) => {
@@ -166,7 +177,7 @@ export const CashBookScreen: React.FC = () => {
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Card className="p-5">
           <div className="text-sm font-semibold text-[var(--ink-secondary)]">
-            {STRINGS.cashbook.openingCash} (₹)
+            {STRINGS.cashbook.openingCash} (Base ₹)
           </div>
           <input
             type="number"
@@ -185,6 +196,11 @@ export const CashBookScreen: React.FC = () => {
             }
             className="tabular-nums mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1.5 text-right text-2xl font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
           />
+          {periodOpeningPaise !== db.settings.cashBookOpeningBalancePaise && (
+            <div className="mt-2 text-right text-xs font-medium text-[var(--ink-muted)]">
+              On {formatDateIN(fromDate)}: {formatINR(periodOpeningPaise)} (incl. earlier entries)
+            </div>
+          )}
         </Card>
         <StatCard
           label={STRINGS.cashbook.income}

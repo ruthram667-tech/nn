@@ -6,6 +6,8 @@ import type {
   CashBookEntry,
   CashBookHead,
   Employee,
+  EmployeeReturnEntry,
+  EmployeeSupplyEntry,
   ExtraItem,
   LedgerDatabase,
   Party,
@@ -15,6 +17,7 @@ import type {
   RateRule,
   ReturnEntry,
   SalaryAdvance,
+  SkippedDeliveryEntry,
   SupplyEntry,
 } from './types';
 
@@ -23,10 +26,13 @@ export interface DedupeStats {
   publications: number;
   rateRules: number;
   employees: number;
+  employeeSupplies: number;
+  employeeReturns: number;
   attendance: number;
   salaryAdvances: number;
   extras: number;
   parties: number;
+  skippedDeliveries: number;
   purchases: number;
   supplies: number;
   returns: number;
@@ -389,6 +395,62 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
     cashEntries.push(c);
   }
 
+  // 9b. Employee Supplies & Returns (unique by date + employeeId + publicationId)
+  const empSupByKey = new Map<string, EmployeeSupplyEntry>();
+  let empSupRemoved = 0;
+  for (const raw of input.employeeSupplies ?? []) {
+    const s: EmployeeSupplyEntry = {
+      ...raw,
+      employeeId: mapEmp(raw.employeeId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${s.date}|${s.employeeId}|${s.publicationId}`;
+    const existing = empSupByKey.get(key);
+    if (!existing) empSupByKey.set(key, s);
+    else {
+      empSupRemoved += 1;
+      if (newestTimestamp(s.updatedAt, existing.updatedAt)) empSupByKey.set(key, s);
+    }
+  }
+  const employeeSupplies = [...empSupByKey.values()].filter((s) => s.quantity > 0);
+
+  const empRetByKey = new Map<string, EmployeeReturnEntry>();
+  let empRetRemoved = 0;
+  for (const raw of input.employeeReturns ?? []) {
+    const r: EmployeeReturnEntry = {
+      ...raw,
+      employeeId: mapEmp(raw.employeeId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${r.date}|${r.employeeId}|${r.publicationId}`;
+    const existing = empRetByKey.get(key);
+    if (!existing) empRetByKey.set(key, r);
+    else {
+      empRetRemoved += 1;
+      if (newestTimestamp(r.updatedAt, existing.updatedAt)) empRetByKey.set(key, r);
+    }
+  }
+  const employeeReturns = [...empRetByKey.values()].filter((r) => r.quantity > 0);
+
+  // 9c. Skipped Deliveries (unique by date + partyId + publicationId|'*')
+  const skipByKey = new Map<string, SkippedDeliveryEntry>();
+  let skipRemoved = 0;
+  for (const raw of input.skippedDeliveries ?? []) {
+    const s: SkippedDeliveryEntry = {
+      ...raw,
+      partyId: mapParty(raw.partyId),
+      publicationId: raw.publicationId ? mapPub(raw.publicationId) : undefined,
+    };
+    const key = `${s.date}|${s.partyId}|${s.publicationId ?? '*'}`;
+    const existing = skipByKey.get(key);
+    if (!existing) skipByKey.set(key, s);
+    else {
+      skipRemoved += 1;
+      if (newestTimestamp(s.updatedAt, existing.updatedAt)) skipByKey.set(key, s);
+    }
+  }
+  const skippedDeliveries = [...skipByKey.values()];
+
   // 10. Audit Logs (unique by id + collapse duplicate adjacent identical action/entity/summary)
   const seenAuditIds = new Set<string>();
   const auditLogs: AuditLogEntry[] = [];
@@ -419,10 +481,13 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
     publications: pubRemoved,
     rateRules: rateRemoved,
     employees: empRemoved,
+    employeeSupplies: empSupRemoved,
+    employeeReturns: empRetRemoved,
     attendance: attRemoved,
     salaryAdvances: advRemoved,
     extras: extraRemoved,
     parties: partyRemoved,
+    skippedDeliveries: skipRemoved,
     purchases: purchaseRemoved,
     supplies: supplyRemoved,
     returns: returnRemoved,
@@ -447,19 +512,22 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
     }
   }
 
-  return {
-    db: {
-      ...input,
-      users,
-      publications,
-      rateRules,
-      employees,
-      attendance,
-      salaryAdvances,
-      extras,
-      parties,
-      partyNameHistory,
-      purchases,
+    return {
+      db: {
+        ...input,
+        users,
+        publications,
+        rateRules,
+        employees,
+        employeeSupplies,
+        employeeReturns,
+        attendance,
+        salaryAdvances,
+        extras,
+        parties,
+        partyNameHistory,
+        skippedDeliveries,
+        purchases,
       supplies,
       returns,
       payments,
@@ -479,10 +547,13 @@ function snapshotContentKey(data: LedgerDatabase): string {
     publications: data.publications,
     rateRules: data.rateRules,
     employees: data.employees,
+    employeeSupplies: data.employeeSupplies,
+    employeeReturns: data.employeeReturns,
     attendance: data.attendance,
     salaryAdvances: data.salaryAdvances,
     extras: data.extras,
     parties: data.parties,
+    skippedDeliveries: data.skippedDeliveries,
     purchases: data.purchases,
     supplies: data.supplies,
     returns: data.returns,

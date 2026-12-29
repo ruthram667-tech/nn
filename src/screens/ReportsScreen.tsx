@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeAllPartyBillsForDate,
+  computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeEmployeeCollections,
   computeExtrasSummary,
@@ -85,9 +86,18 @@ export const ReportsScreen: React.FC = () => {
         .sort((a, b) => a.date.localeCompare(b.date)),
     [db.cashEntries, fromDate, toDate]
   );
+  const cashPeriodOpeningPaise = useMemo(
+    () =>
+      computeCashBookOpeningForDate(
+        fromDate,
+        db.settings.cashBookOpeningBalancePaise,
+        db.cashEntries
+      ),
+    [fromDate, db.settings.cashBookOpeningBalancePaise, db.cashEntries]
+  );
   const cashSummary = useMemo(
-    () => computeCashBookSummary(cashFiltered, db.cashHeads, db.settings.cashBookOpeningBalancePaise),
-    [cashFiltered, db.cashHeads, db.settings.cashBookOpeningBalancePaise]
+    () => computeCashBookSummary(cashFiltered, db.cashHeads, cashPeriodOpeningPaise),
+    [cashFiltered, db.cashHeads, cashPeriodOpeningPaise]
   );
   const empCollections = useMemo(
     () => computeEmployeeCollections(fromDate, toDate, db),
@@ -160,7 +170,7 @@ export const ReportsScreen: React.FC = () => {
             r.returnedQty,
             r.grossPaise / 100,
             r.commissionPaise / 100,
-            0,
+            r.extrasTotalPaise / 100,
             r.netPaise / 100,
             r.paidPaise / 100,
             r.runningBalancePaise / 100,
@@ -496,6 +506,7 @@ export const ReportsScreen: React.FC = () => {
                     <th className="px-3 py-2 text-right">Copies</th>
                     <th className="px-3 py-2 text-right">Gross</th>
                     <th className="px-3 py-2 text-right">Comm</th>
+                    <th className="px-3 py-2 text-right">Extras</th>
                     <th className="px-3 py-2 text-right">Net</th>
                     <th className="px-3 py-2 text-right">Paid</th>
                     <th className="px-3 py-2 text-right">Balance</th>
@@ -508,6 +519,13 @@ export const ReportsScreen: React.FC = () => {
                       <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.suppliedQty)}</td>
                       <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.grossPaise)}</td>
                       <td className="tabular-nums px-3 py-2 text-right">−{formatINR(r.commissionPaise)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right">
+                        {r.extrasTotalPaise === 0
+                          ? '—'
+                          : r.extrasTotalPaise > 0
+                          ? `+${formatINR(r.extrasTotalPaise)}`
+                          : `−${formatINR(-r.extrasTotalPaise)}`}
+                      </td>
                       <td className="tabular-nums px-3 py-2 text-right font-semibold">{formatINR(r.netPaise)}</td>
                       <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(r.paidPaise)}</td>
                       <td className="tabular-nums px-3 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(r.runningBalancePaise)}</td>
@@ -615,6 +633,14 @@ export const ReportsScreen: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
+                <tr className="bg-[var(--bg-app)]/60 text-sm font-semibold">
+                  <td className="px-4 py-2" colSpan={3}>
+                    Opening Cash ({formatDateIN(fromDate)}, incl. earlier entries)
+                  </td>
+                  <td className="tabular-nums px-4 py-2 text-right" colSpan={2}>
+                    {formatINR(cashSummary.openingBalancePaise)}
+                  </td>
+                </tr>
                 {cashFiltered.map((c) => {
                   const head = db.cashHeads.find((h) => h.id === c.headId);
                   return (
@@ -637,6 +663,12 @@ export const ReportsScreen: React.FC = () => {
                   <td className="px-4 py-2.5" colSpan={3}>Total</td>
                   <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-in)]">{formatINR(cashSummary.totalIncomePaise)}</td>
                   <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-due)]">{formatINR(cashSummary.totalExpensePaise)}</td>
+                </tr>
+                <tr className="border-t border-[var(--border-ledger)]">
+                  <td className="px-4 py-2.5" colSpan={3}>Closing Cash</td>
+                  <td className="tabular-nums px-4 py-2.5 text-right text-[var(--accent-primary)]" colSpan={2}>
+                    {formatINR(cashSummary.closingBalancePaise)}
+                  </td>
                 </tr>
               </tfoot>
             </table>

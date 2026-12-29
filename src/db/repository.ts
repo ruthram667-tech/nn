@@ -1,30 +1,30 @@
-import type { BackupSnapshot, LedgerDatabase } from '../domain/types';
-import {
-  loadBackupsFromStorage,
-  loadDatabaseFromStorage,
-  saveBackupSnapshot,
-  saveDatabaseToStorage,
-} from './storage';
+import type { BackupSnapshot, LedgerDatabase, LoadDatabaseResult, SaveResult } from '../domain/types';
+import { createIndexedDbAdapter, type BackupSaveResult } from './indexedDb';
 
 /**
- * Storage adapter boundary.
- * Currently uses browser localStorage with numbered migrations so the app works
- * 100% offline as a structured Website / PWA.
- *
- * When packaging as a Windows desktop .exe (Electron + better-sqlite3),
- * implement this interface using Electron IPC backed by SQLite (see sqlite-schema.sql)
- * without changing any UI screen or domain calculation.
+ * Async storage adapter boundary backed by IndexedDB (handles 2,000+ customers
+ * and years of daily records offline, with safe one-time migration from localStorage).
  */
 export interface LedgerRepository {
-  loadDatabase(): LedgerDatabase;
-  saveDatabase(db: LedgerDatabase): boolean;
-  listBackups(): BackupSnapshot[];
-  createBackup(db: LedgerDatabase, label: string, reason: BackupSnapshot['reason']): BackupSnapshot[];
+  loadDatabaseResult(): Promise<LoadDatabaseResult>;
+  saveDatabase(db: LedgerDatabase, opts?: { forceFullWrite?: boolean }): Promise<SaveResult>;
+  listBackups(): Promise<BackupSnapshot[]>;
+  createBackup(
+    db: LedgerDatabase,
+    label: string,
+    reason: BackupSnapshot['reason']
+  ): Promise<BackupSaveResult>;
+  saveBackups(snapshots: BackupSnapshot[]): Promise<SaveResult>;
+  clearAll(): Promise<SaveResult>;
 }
 
+const indexedDbAdapter = createIndexedDbAdapter();
+
 export const localLedgerRepository: LedgerRepository = {
-  loadDatabase: loadDatabaseFromStorage,
-  saveDatabase: saveDatabaseToStorage,
-  listBackups: loadBackupsFromStorage,
-  createBackup: saveBackupSnapshot,
+  loadDatabaseResult: indexedDbAdapter.loadDatabaseResult,
+  saveDatabase: indexedDbAdapter.saveDatabase,
+  listBackups: indexedDbAdapter.listBackups,
+  createBackup: indexedDbAdapter.createBackup,
+  saveBackups: indexedDbAdapter.saveBackups,
+  clearAll: indexedDbAdapter.clearAll,
 };

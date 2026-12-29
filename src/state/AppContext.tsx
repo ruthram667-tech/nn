@@ -27,11 +27,11 @@ import {
   normalizeUsername,
   verifySecretPBKDF2,
 } from '../domain/auth';
-import { createEmptyDatabase } from '../domain/seed';
+import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
 import { clampReturnQty } from '../domain/calculations';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
-import { clearAllStorage, getTodayISO, saveBackupsToStorage } from '../db/storage';
+import { clearAllStorage, getTodayISO } from '../db/storage';
 import { downloadJsonBackup } from '../utils/export';
 
 export const OWNER_ONLY_SCREENS: ReadonlySet<ScreenId> = new Set([
@@ -59,7 +59,14 @@ interface AppContextValue {
   isBackupDue: boolean;
   activeScreen: ScreenId;
   selectedDate: string;
-  saveStatus: 'saved' | 'saving';
+  saveStatus: 'saved' | 'saving' | 'error';
+  saveError: string | null;
+  isLoading: boolean;
+  loadError: string | null;
+  corruptRawData: string | null;
+  retryLoad: () => Promise<void>;
+  recoverFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => Promise<void>;
+  resetCorruptStorage: () => Promise<void>;
   toasts: ToastItem[];
   setActiveScreen: (screen: ScreenId) => void;
   setSelectedDate: (date: string) => void;
@@ -144,10 +151,10 @@ interface AppContextValue {
   deleteParty: (partyId: string) => void;
   // Settings & Backup
   updateSettings: (patch: Partial<AgencySettings>, summary?: string) => void;
-  createManualBackup: (downloadFile?: boolean) => void;
-  restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => void;
-  removeDuplicateData: () => number;
-  clearAllData: () => void;
+  createManualBackup: (downloadFile?: boolean) => Promise<void>;
+  restoreFromDatabase: (nextDb: LedgerDatabase, sourceLabel: string) => Promise<void>;
+  removeDuplicateData: () => Promise<number>;
+  clearAllData: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -176,6 +183,24 @@ function addNameToHistory(history: string[], name: string): string[] {
   return [...history, cleaned];
 }
 
+function mergeMissingById<T extends { id: string }>(current: T[], restored: T[]): T[] {
+  if (restored.length === 0) return current;
+  const ids = new Set(current.map((item) => item.id));
+  const missing = restored.filter((item) => !ids.has(item.id));
+  return missing.length > 0 ? [...current, ...missing] : current;
+}
+
+function mergeMissingByKey<T>(
+  current: T[],
+  restored: T[],
+  keyOf: (item: T) => string
+): T[] {
+  if (restored.length === 0) return current;
+  const keys = new Set(current.map(keyOf));
+  const missing = restored.filter((item) => !keys.has(keyOf(item)));
+  return missing.length > 0 ? [...current, ...missing] : current;
+}
+
 function readSessionUserId(): string | null {
   try {
     return window.sessionStorage.getItem(SESSION_USER_KEY);
@@ -194,14 +219,23 @@ function writeSessionUserId(userId: string | null): void {
 }
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [db, setDb] = useState<LedgerDatabase>(() => localLedgerRepository.loadDatabase());
-  const [backups, setBackups] = useState<BackupSnapshot[]>(() => localLedgerRepository.listBackups());
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [corruptRawData, setCorruptRawData] = useState<string | null>(null);
+  const [db, setDb] = useState<LedgerDatabase>(() => createEmptyDatabase());
+  const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [sessionUserId, setSessionUserId] = useState<string | null>(() => readSessionUserId());
   const [activeScreen, setActiveScreenRaw] = useState<ScreenId>('dashboard');
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayISO());
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const autoBackupDoneRef = useRef(false);
+  const isHydratedRef = useRef(false);
+  const skipNextSaveDbRef = useRef<LedgerDatabase | null>(null);
+  const pendingSaveDbRef = useRef<LedgerDatabase | null>(null);
+  const isWritingRef = useRef(false);
+  const lastSaveErrorRef = useRef<string | null>(null);
   const saveTimerRef = useRef<number | null>(null);
 
   const currentUser = useMemo(() => {
@@ -243,20 +277,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Persist DB on every change with Saving -> Saved indicator
+  // Async initial load from IndexedDB (with safe one-time migration from localStorage)
   useEffect(() => {
-    setSaveStatus('saving');
-    localLedgerRepository.saveDatabase(db);
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(() => setSaveStatus('saved'), 220);
+    let cancelled = false;
+    (async () => {
+      const res = await localLedgerRepository.loadDatabaseResult();
+      const loadedBackups = await localLedgerRepository.listBackups();
+      if (cancelled) return;
+      if (!res.ok) {
+        setLoadError(res.error);
+        setCorruptRawData(res.rawData);
+        setBackups(loadedBackups);
+        setIsLoading(false);
+        return;
+      }
+      isHydratedRef.current = true;
+      skipNextSaveDbRef.current = res.db;
+      setLoadError(null);
+      setCorruptRawData(null);
+      setDb(res.db);
+      setBackups(loadedBackups);
+      setSaveStatus('saved');
+      setSaveError(null);
+      setIsLoading(false);
+
+      if (res.migratedFromVersion !== undefined) {
+        if (res.preMigrationBackupSaved) {
+          notify(
+            `Migrated saved data (v${res.migratedFromVersion} -> v${CURRENT_SCHEMA_VERSION}) to IndexedDB. A pre-migration backup was saved.`,
+            'info'
+          );
+        } else {
+          notify(
+            `Migrated data (v${res.migratedFromVersion} -> v${CURRENT_SCHEMA_VERSION}), but the pre-migration backup could not be saved. Download a JSON backup now.`,
+            'warning'
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  const flushPendingSaves = useCallback(async () => {
+    if (isWritingRef.current) return;
+    isWritingRef.current = true;
+    try {
+      while (pendingSaveDbRef.current !== null) {
+        const target = pendingSaveDbRef.current;
+        pendingSaveDbRef.current = null;
+        if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+        setSaveStatus('saving');
+        const saveRes = await localLedgerRepository.saveDatabase(target);
+        if (!saveRes.ok) {
+          setSaveStatus('error');
+          setSaveError(saveRes.error);
+          if (lastSaveErrorRef.current !== saveRes.error) {
+            lastSaveErrorRef.current = saveRes.error;
+            notify(`Save failed: ${saveRes.error}`, 'danger');
+          }
+          continue;
+        }
+        if (pendingSaveDbRef.current === null) {
+          lastSaveErrorRef.current = null;
+          setSaveError(null);
+          saveTimerRef.current = window.setTimeout(() => setSaveStatus('saved'), 180);
+        }
+      }
+    } finally {
+      isWritingRef.current = false;
+    }
+  }, [notify]);
+
+  // Persist DB on every change via serialized async IndexedDB writes.
+  // Never write before hydration finishes or while in recovery mode.
+  useEffect(() => {
+    if (!isHydratedRef.current || isLoading || loadError !== null) return;
+    if (skipNextSaveDbRef.current === db) {
+      skipNextSaveDbRef.current = null;
+      return;
+    }
+    pendingSaveDbRef.current = db;
+    void flushPendingSaves();
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     };
-  }, [db]);
+  }, [db, flushPendingSaves, isLoading, loadError]);
 
   // Automatic daily local snapshot once logged in
   useEffect(() => {
-    if (!currentUser || autoBackupDoneRef.current) return;
+    if (isLoading || !isHydratedRef.current || loadError !== null || !currentUser || autoBackupDoneRef.current) {
+      return;
+    }
     autoBackupDoneRef.current = true;
     const today = getTodayISO();
     if (db.settings.autoBackupEnabled && db.settings.lastAutoBackupDate !== today) {
@@ -264,15 +377,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...db,
         settings: { ...db.settings, lastAutoBackupDate: today },
       };
-      const snaps = localLedgerRepository.createBackup(
-        updated,
-        `Auto Daily Backup (${today})`,
-        'auto_daily'
-      );
-      setBackups(snaps);
-      setDb(updated);
+      void (async () => {
+        const res = await localLedgerRepository.createBackup(
+          updated,
+          `Auto Daily Backup (${today})`,
+          'auto_daily'
+        );
+        if (res.ok) {
+          setBackups(res.snapshots);
+        } else {
+          notify(`Auto daily backup failed: ${res.error}`, 'warning');
+        }
+        setDb((prev) => ({
+          ...prev,
+          settings: { ...prev.settings, lastAutoBackupDate: today },
+        }));
+      })();
     }
-  }, [currentUser, db]);
+  }, [currentUser, db, isLoading, loadError, notify]);
 
   // Backup reminder check
   const isBackupDue = useMemo(() => {
@@ -286,31 +408,127 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return days >= (db.settings.backupReminderDays || 7);
   }, [db.parties.length, db.purchases.length, db.settings.backupReminderDays, db.settings.lastManualBackupDate, db.supplies.length, isOwner]);
 
-  const mutateWithUndo = useCallback(
+  const mutateWithScopedUndo = useCallback(
     (
       message: string,
-      updater: (prev: LedgerDatabase) => LedgerDatabase,
+      apply: (prev: LedgerDatabase) => LedgerDatabase,
+      undo: (prev: LedgerDatabase) => LedgerDatabase,
       tone: ToastItem['tone'] = 'info'
     ) => {
-      const snapshot = db;
-      setDb((prev) => updater(prev));
+      setDb((prev) => apply(prev));
       notify(message, tone, () => {
-        setDb({
-          ...snapshot,
-          updatedAt: new Date().toISOString(),
-          auditLogs: appendAudit(snapshot.auditLogs, {
-            screen: activeScreen,
-            action: 'restore',
-            entityType: 'undo',
-            entityId: 'action',
-            actor: currentUser?.username,
-            summary: `Undid: ${message}`,
-          }),
+        setDb((prev) => {
+          const restored = undo(prev);
+          return {
+            ...restored,
+            updatedAt: new Date().toISOString(),
+            auditLogs: appendAudit(restored.auditLogs, {
+              screen: activeScreen,
+              action: 'restore',
+              entityType: 'undo',
+              entityId: 'action',
+              actor: currentUser?.username,
+              summary: `Undid: ${message}`,
+            }),
+          };
         });
       });
     },
-    [activeScreen, currentUser?.username, db, notify]
+    [activeScreen, currentUser?.username, notify]
   );
+
+  // ---------------- RECOVERY ----------------
+  const retryLoad = useCallback(async () => {
+    setIsLoading(true);
+    const res = await localLedgerRepository.loadDatabaseResult();
+    const loadedBackups = await localLedgerRepository.listBackups();
+    if (!res.ok) {
+      setLoadError(res.error);
+      setCorruptRawData(res.rawData);
+      setBackups(loadedBackups);
+      setIsLoading(false);
+      notify(`Still unable to load saved data: ${res.error}`, 'danger');
+      return;
+    }
+    isHydratedRef.current = true;
+    skipNextSaveDbRef.current = res.db;
+    setLoadError(null);
+    setCorruptRawData(null);
+    setDb(res.db);
+    setBackups(loadedBackups);
+    setSaveStatus('saved');
+    setSaveError(null);
+    setIsLoading(false);
+    notify('Saved data loaded successfully', 'success');
+  }, [notify]);
+
+  const recoverFromDatabase = useCallback(
+    async (nextDb: LedgerDatabase, sourceLabel: string) => {
+      const restored: LedgerDatabase = {
+        ...nextDb,
+        updatedAt: new Date().toISOString(),
+        auditLogs: appendAudit(nextDb.auditLogs, {
+          screen: 'backup',
+          action: 'restore',
+          entityType: 'database_recovery',
+          entityId: sourceLabel,
+          actor: currentUser?.username,
+          summary: `Recovered database from ${sourceLabel}.`,
+        }),
+      };
+      const saveRes = await localLedgerRepository.saveDatabase(restored, { forceFullWrite: true });
+      if (!saveRes.ok) {
+        setSaveStatus('error');
+        setSaveError(saveRes.error);
+        notify(`Recovery save failed: ${saveRes.error}`, 'danger');
+        return;
+      }
+      isHydratedRef.current = true;
+      skipNextSaveDbRef.current = restored;
+      setLoadError(null);
+      setCorruptRawData(null);
+      setDb(restored);
+      setBackups(await localLedgerRepository.listBackups());
+      setSaveStatus('saved');
+      setSaveError(null);
+      lastSaveErrorRef.current = null;
+      notify('Database recovered successfully', 'success');
+    },
+    [currentUser?.username, notify]
+  );
+
+  const resetCorruptStorage = useCallback(async () => {
+    const clearRes = await localLedgerRepository.clearAll();
+    if (!clearRes.ok) {
+      setSaveStatus('error');
+      setSaveError(clearRes.error);
+      notify(`Reset failed: ${clearRes.error}`, 'danger');
+      return;
+    }
+    const empty = createEmptyDatabase();
+    const saveRes = await localLedgerRepository.saveDatabase(empty, { forceFullWrite: true });
+    if (!saveRes.ok) {
+      setSaveStatus('error');
+      setSaveError(saveRes.error);
+      notify(`Reset failed: ${saveRes.error}`, 'danger');
+      return;
+    }
+    // Clear legacy localStorage keys only after the fresh IndexedDB database is verified written.
+    clearAllStorage();
+    isHydratedRef.current = true;
+    skipNextSaveDbRef.current = empty;
+    setLoadError(null);
+    setCorruptRawData(null);
+    setDb(empty);
+    setBackups([]);
+    setSessionUserId(null);
+    writeSessionUserId(null);
+    setSelectedDate(getTodayISO());
+    setSaveStatus('saved');
+    setSaveError(null);
+    lastSaveErrorRef.current = null;
+    notify('Started fresh with an empty database', 'info');
+  }, [notify]);
 
   // ---------------- AUTH ----------------
   const createOwnerAccount: AppContextValue['createOwnerAccount'] = useCallback(
@@ -518,7 +736,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.users.find((u) => u.id === userId);
       if (!target || target.role === 'owner') return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         `Deleted user "${target.username}"`,
         (prev) => ({
           ...prev,
@@ -533,10 +751,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted user "${target.username}".`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          users: mergeMissingById(prev.users, [target]),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.users, isOwner, mutateWithUndo]
+    [currentUser?.username, db.users, isOwner, mutateWithScopedUndo]
   );
 
   const completeSetup = useCallback(() => {
@@ -823,8 +1045,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const clearDaySupplies = useCallback(
     (date: string) => {
-      const removedCount = db.supplies.filter((s) => s.date === date).length;
-      mutateWithUndo(
+      const removedSupplies = db.supplies.filter((s) => s.date === date);
+      const removedReturns = db.returns.filter((r) => r.date === date);
+      const removedCount = removedSupplies.length;
+      mutateWithScopedUndo(
         `Cleared ${removedCount} supply entries for ${date}`,
         (prev) => ({
           ...prev,
@@ -840,10 +1064,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Cleared ${removedCount} supply entries (and returns) on ${date}.`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          supplies: mergeMissingByKey(
+            prev.supplies,
+            removedSupplies,
+            (s) => `${s.date}|${s.partyId}|${s.publicationId}`
+          ),
+          returns: mergeMissingByKey(
+            prev.returns,
+            removedReturns,
+            (r) => `${r.date}|${r.partyId}|${r.publicationId}`
+          ),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.supplies, mutateWithUndo]
+    [currentUser?.username, db.returns, db.supplies, mutateWithScopedUndo]
   );
 
   const setReturnQty = useCallback(
@@ -1141,7 +1378,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (paymentId: string) => {
       const target = db.payments.find((p) => p.id === paymentId);
       if (!target) return;
-      mutateWithUndo(
+      const removedCash = db.cashEntries.filter((c) => c.linkedPaymentId === paymentId);
+      mutateWithScopedUndo(
         `Deleted payment Rs.${(target.amountPaise / 100).toFixed(2)}`,
         (prev) => ({
           ...prev,
@@ -1157,10 +1395,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted payment Rs.${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          payments: mergeMissingById(prev.payments, [target]),
+          cashEntries: mergeMissingById(prev.cashEntries, removedCash),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.payments, mutateWithUndo]
+    [currentUser?.username, db.cashEntries, db.payments, mutateWithScopedUndo]
   );
 
   // ---------------- CASH BOOK ----------------
@@ -1227,7 +1470,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (entryId: string) => {
       const target = db.cashEntries.find((c) => c.id === entryId);
       if (!target) return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         `Deleted cash entry: ${target.description}`,
         (prev) => ({
           ...prev,
@@ -1242,10 +1485,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted cash entry (${target.type}) Rs.${(target.amountPaise / 100).toFixed(2)} on ${target.date}.`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          cashEntries: mergeMissingById(prev.cashEntries, [target]),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.cashEntries, mutateWithUndo]
+    [currentUser?.username, db.cashEntries, mutateWithScopedUndo]
   );
 
   const upsertCashHead = useCallback(
@@ -1282,7 +1529,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (headId: string) => {
       const target = db.cashHeads.find((h) => h.id === headId);
       if (!target) return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         `Deleted head "${target.nameEn}"`,
         (prev) => ({
           ...prev,
@@ -1297,10 +1544,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted cash head: ${target.nameEn}`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          cashHeads: mergeMissingById(prev.cashHeads, [target]),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.cashHeads, mutateWithUndo]
+    [currentUser?.username, db.cashHeads, mutateWithScopedUndo]
   );
 
   // ---------------- EMPLOYEES, ATTENDANCE & ADVANCES (OWNER) ----------------
@@ -1334,7 +1585,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.employees.find((e) => e.id === employeeId);
       if (!target) return;
-      mutateWithUndo(
+      const removedAttendance = db.attendance.filter((a) => a.employeeId === employeeId);
+      const removedAdvances = db.salaryAdvances.filter((s) => s.employeeId === employeeId);
+      const assignedPartyIds = new Set(
+        db.parties.filter((p) => p.assignedEmployeeId === employeeId).map((p) => p.id)
+      );
+      mutateWithScopedUndo(
         `Deleted employee "${target.name}"`,
         (prev) => ({
           ...prev,
@@ -1354,10 +1610,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted employee: ${target.name}`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          employees: mergeMissingById(prev.employees, [target]),
+          attendance: mergeMissingByKey(
+            prev.attendance,
+            removedAttendance,
+            (a) => `${a.date}|${a.employeeId}`
+          ),
+          salaryAdvances: mergeMissingById(prev.salaryAdvances, removedAdvances),
+          parties: prev.parties.map((p) =>
+            assignedPartyIds.has(p.id) && !p.assignedEmployeeId
+              ? { ...p, assignedEmployeeId: employeeId }
+              : p
+          ),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.employees, isOwner, mutateWithUndo]
+    [
+      currentUser?.username,
+      db.attendance,
+      db.employees,
+      db.parties,
+      db.salaryAdvances,
+      isOwner,
+      mutateWithScopedUndo,
+    ]
   );
 
   const setAttendance = useCallback(
@@ -1490,7 +1769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.salaryAdvances.find((a) => a.id === advanceId);
       if (!target) return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         `Deleted salary advance Rs.${(target.amountPaise / 100).toFixed(2)}`,
         (prev) => ({
           ...prev,
@@ -1505,10 +1784,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted salary advance Rs.${(target.amountPaise / 100).toFixed(2)}.`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          salaryAdvances: mergeMissingById(prev.salaryAdvances, [target]),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.salaryAdvances, isOwner, mutateWithUndo]
+    [currentUser?.username, db.salaryAdvances, isOwner, mutateWithScopedUndo]
   );
 
   // ---------------- EXTRAS (OWNER) ----------------
@@ -1542,7 +1825,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.extras.find((e) => e.id === extraId);
       if (!target) return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         `Deleted extra "${target.name}"`,
         (prev) => ({
           ...prev,
@@ -1557,10 +1840,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted extra "${target.name}".`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          extras: mergeMissingById(prev.extras, [target]),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.extras, isOwner, mutateWithUndo]
+    [currentUser?.username, db.extras, isOwner, mutateWithScopedUndo]
   );
 
   // ---------------- MASTERS ----------------
@@ -1600,7 +1887,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.publications.find((p) => p.id === pubId);
       if (!target) return;
-      mutateWithUndo(
+      const removedRateRules = db.rateRules.filter((r) => r.publicationId === pubId);
+      const removedPurchases = db.purchases.filter((x) => x.publicationId === pubId);
+      const removedSupplies = db.supplies.filter((x) => x.publicationId === pubId);
+      const removedReturns = db.returns.filter((x) => x.publicationId === pubId);
+      mutateWithScopedUndo(
         `Deleted newspaper "${target.nameEn}"`,
         (prev) => ({
           ...prev,
@@ -1619,10 +1910,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted newspaper: ${target.nameEn}`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          publications: mergeMissingById(prev.publications, [target]),
+          rateRules: mergeMissingById(prev.rateRules, removedRateRules),
+          purchases: mergeMissingByKey(
+            prev.purchases,
+            removedPurchases,
+            (x) => `${x.date}|${x.publicationId}`
+          ),
+          supplies: mergeMissingByKey(
+            prev.supplies,
+            removedSupplies,
+            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+          ),
+          returns: mergeMissingByKey(
+            prev.returns,
+            removedReturns,
+            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+          ),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.publications, isOwner, mutateWithUndo]
+    [
+      currentUser?.username,
+      db.publications,
+      db.purchases,
+      db.rateRules,
+      db.returns,
+      db.supplies,
+      isOwner,
+      mutateWithScopedUndo,
+    ]
   );
 
   const upsertRateRule = useCallback(
@@ -1678,7 +1998,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!isOwner) return;
       const target = db.rateRules.find((r) => r.id === ruleId);
       if (!target) return;
-      mutateWithUndo(
+      mutateWithScopedUndo(
         'Deleted rate rule',
         (prev) => ({
           ...prev,
@@ -1693,10 +2013,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted rate rule ${target.publicationId} (${target.effectiveFrom}).`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          rateRules: mergeMissingByKey(
+            prev.rateRules,
+            [target],
+            (r) => `${r.publicationId}|${r.effectiveFrom}|${r.weekday ?? 'base'}`
+          ),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.rateRules, isOwner, mutateWithUndo]
+    [currentUser?.username, db.rateRules, isOwner, mutateWithScopedUndo]
   );
 
   const upsertParty = useCallback(
@@ -1737,7 +2065,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (partyId: string) => {
       const target = db.parties.find((p) => p.id === partyId);
       if (!target) return;
-      mutateWithUndo(
+      const removedSupplies = db.supplies.filter((x) => x.partyId === partyId);
+      const removedReturns = db.returns.filter((x) => x.partyId === partyId);
+      const removedPayments = db.payments.filter((x) => x.partyId === partyId);
+      mutateWithScopedUndo(
         `Deleted party "${target.nameEn}"`,
         (prev) => ({
           ...prev,
@@ -1755,10 +2086,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Deleted party: ${target.nameEn}`,
           }),
         }),
+        (prev) => ({
+          ...prev,
+          parties: mergeMissingById(prev.parties, [target]),
+          supplies: mergeMissingByKey(
+            prev.supplies,
+            removedSupplies,
+            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+          ),
+          returns: mergeMissingByKey(
+            prev.returns,
+            removedReturns,
+            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+          ),
+          payments: mergeMissingById(prev.payments, removedPayments),
+        }),
         'warning'
       );
     },
-    [currentUser?.username, db.parties, mutateWithUndo]
+    [currentUser?.username, db.parties, db.payments, db.returns, db.supplies, mutateWithScopedUndo]
   );
 
   // ---------------- SETTINGS & BACKUP (OWNER) ----------------
@@ -1783,41 +2129,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const createManualBackup = useCallback(
-    (downloadFile = true) => {
+    async (downloadFile = true) => {
       if (!isOwner) return;
       const nowISO = new Date().toISOString();
       const updated: LedgerDatabase = {
         ...db,
         settings: { ...db.settings, lastManualBackupDate: nowISO },
       };
-      const snaps = localLedgerRepository.createBackup(
+      const snapRes = await localLedgerRepository.createBackup(
         updated,
         `Manual Backup (${new Date().toLocaleDateString('en-IN')})`,
         'manual'
       );
-      setBackups(snaps);
+      if (snapRes.ok) {
+        setBackups(snapRes.snapshots);
+      } else {
+        setSaveStatus('error');
+        setSaveError(snapRes.error);
+        notify(`Snapshot save failed: ${snapRes.error}`, 'danger');
+      }
       setDb({
         ...updated,
         auditLogs: appendAudit(updated.auditLogs, {
           screen: 'backup',
           action: 'backup',
           entityType: 'backup',
-          entityId: snaps[0]?.id ?? 'manual',
+          entityId: snapRes.snapshots[0]?.id ?? 'manual',
           actor: currentUser?.username,
-          summary: downloadFile ? 'Created manual backup & downloaded JSON.' : 'Created local snapshot backup.',
+          summary: downloadFile
+            ? 'Created manual backup & downloaded JSON.'
+            : 'Created local snapshot backup.',
         }),
       });
       if (downloadFile) downloadJsonBackup(updated, 'manual');
-      notify('Backup saved successfully', 'success');
+      if (snapRes.ok) {
+        notify('Backup saved successfully', 'success');
+      } else if (downloadFile) {
+        notify('JSON backup downloaded (local snapshot failed to save)', 'warning');
+      }
     },
     [currentUser?.username, db, isOwner, notify]
   );
 
   const restoreFromDatabase = useCallback(
-    (nextDb: LedgerDatabase, sourceLabel: string) => {
+    async (nextDb: LedgerDatabase, sourceLabel: string) => {
       if (!isOwner) return;
-      const preSnaps = localLedgerRepository.createBackup(db, 'Pre-restore safety copy', 'pre_restore');
-      setBackups(preSnaps);
+      const preRes = await localLedgerRepository.createBackup(
+        db,
+        'Pre-restore safety copy',
+        'pre_restore'
+      );
+      if (preRes.ok) {
+        setBackups(preRes.snapshots);
+      } else {
+        notify(`Warning: pre-restore snapshot failed (${preRes.error})`, 'warning');
+      }
       const restored: LedgerDatabase = {
         ...nextDb,
         updatedAt: new Date().toISOString(),
@@ -1830,21 +2196,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           summary: `Restored database from ${sourceLabel}.`,
         }),
       };
+      const saveRes = await localLedgerRepository.saveDatabase(restored, { forceFullWrite: true });
+      if (!saveRes.ok) {
+        setSaveStatus('error');
+        setSaveError(saveRes.error);
+        notify(`Restore failed: ${saveRes.error}`, 'danger');
+        return;
+      }
+      skipNextSaveDbRef.current = restored;
+      setSaveStatus('saved');
+      setSaveError(null);
+      lastSaveErrorRef.current = null;
       setDb(restored);
       notify('Database restored successfully', 'success');
     },
     [currentUser?.username, db, isOwner, notify]
   );
 
-  const removeDuplicateData = useCallback((): number => {
+  const removeDuplicateData = useCallback(async (): Promise<number> => {
     if (!isOwner) return 0;
     const dbRes = deduplicateDatabase(db);
     const bakRes = deduplicateBackups(backups);
     const total = dbRes.totalRemoved + bakRes.removed;
 
     if (bakRes.removed > 0) {
-      setBackups(bakRes.snapshots);
-      saveBackupsToStorage(bakRes.snapshots);
+      const saveBakRes = await localLedgerRepository.saveBackups(bakRes.snapshots);
+      if (saveBakRes.ok) {
+        setBackups(bakRes.snapshots);
+      } else {
+        notify(`Failed to save cleaned backups: ${saveBakRes.error}`, 'danger');
+      }
     }
 
     if (dbRes.totalRemoved > 0) {
@@ -1869,10 +2250,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return total;
   }, [backups, currentUser?.username, db, isOwner, notify]);
 
-  const clearAllData = useCallback(() => {
+  const clearAllData = useCallback(async () => {
     if (!isOwner) return;
-    const snapshot = db;
-    clearAllStorage();
+    const prevPublications = db.publications;
+    const prevRateRules = db.rateRules;
+    const prevEmployees = db.employees;
+    const prevEmployeeSupplies = db.employeeSupplies;
+    const prevEmployeeReturns = db.employeeReturns;
+    const prevAttendance = db.attendance;
+    const prevSalaryAdvances = db.salaryAdvances;
+    const prevExtras = db.extras;
+    const prevParties = db.parties;
+    const prevPartyNameHistory = db.partyNameHistory;
+    const prevSkippedDeliveries = db.skippedDeliveries;
+    const prevPurchases = db.purchases;
+    const prevSupplies = db.supplies;
+    const prevReturns = db.returns;
+    const prevPayments = db.payments;
+    const prevCashHeads = db.cashHeads;
+    const prevCashEntries = db.cashEntries;
+    const prevAuditLogs = db.auditLogs;
+    const prevSettings = db.settings;
+    const prevSetupCompleted = db.setupCompleted;
+    const prevBackups = backups;
+
+    const clearRes = await localLedgerRepository.clearAll();
+    if (!clearRes.ok) {
+      setSaveStatus('error');
+      setSaveError(clearRes.error);
+      notify(`Failed to clear data: ${clearRes.error}`, 'danger');
+      return;
+    }
+
     const empty = createEmptyDatabase();
     // Preserve current owner user account so clearing ledger data doesn't lock them out
     const resetDb: LedgerDatabase = {
@@ -1887,11 +2296,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         address: db.settings.address,
       },
     };
+    const saveRes = await localLedgerRepository.saveDatabase(resetDb, { forceFullWrite: true });
+    if (!saveRes.ok) {
+      setSaveStatus('error');
+      setSaveError(saveRes.error);
+      notify(`Failed to save empty database: ${saveRes.error}`, 'danger');
+      return;
+    }
+    clearAllStorage();
+    skipNextSaveDbRef.current = resetDb;
     setDb(resetDb);
     setBackups([]);
     setSelectedDate(getTodayISO());
-    notify('All ledger data cleared', 'info', () => setDb(snapshot));
-  }, [db, isOwner, notify]);
+    notify('All ledger data cleared', 'info', () => {
+      void (async () => {
+        const bakRes = await localLedgerRepository.saveBackups(prevBackups);
+        if (bakRes.ok) setBackups(prevBackups);
+        else notify(`Could not restore snapshots: ${bakRes.error}`, 'warning');
+      })();
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        setupCompleted: prev.setupCompleted || prevSetupCompleted,
+        publications: mergeMissingById(prev.publications, prevPublications),
+        rateRules: mergeMissingById(prev.rateRules, prevRateRules),
+        employees: mergeMissingById(prev.employees, prevEmployees),
+        employeeSupplies: mergeMissingByKey(
+          prev.employeeSupplies,
+          prevEmployeeSupplies,
+          (x) => `${x.date}|${x.employeeId}|${x.publicationId}`
+        ),
+        employeeReturns: mergeMissingByKey(
+          prev.employeeReturns,
+          prevEmployeeReturns,
+          (x) => `${x.date}|${x.employeeId}|${x.publicationId}`
+        ),
+        attendance: mergeMissingByKey(
+          prev.attendance,
+          prevAttendance,
+          (x) => `${x.date}|${x.employeeId}`
+        ),
+        salaryAdvances: mergeMissingById(prev.salaryAdvances, prevSalaryAdvances),
+        extras: mergeMissingById(prev.extras, prevExtras),
+        parties: mergeMissingById(prev.parties, prevParties),
+        partyNameHistory: [...new Set([...prev.partyNameHistory, ...prevPartyNameHistory])],
+        skippedDeliveries: mergeMissingById(prev.skippedDeliveries, prevSkippedDeliveries),
+        purchases: mergeMissingByKey(
+          prev.purchases,
+          prevPurchases,
+          (x) => `${x.date}|${x.publicationId}`
+        ),
+        supplies: mergeMissingByKey(
+          prev.supplies,
+          prevSupplies,
+          (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+        ),
+        returns: mergeMissingByKey(
+          prev.returns,
+          prevReturns,
+          (x) => `${x.date}|${x.partyId}|${x.publicationId}`
+        ),
+        payments: mergeMissingById(prev.payments, prevPayments),
+        cashHeads: mergeMissingById(prev.cashHeads, prevCashHeads),
+        cashEntries: mergeMissingById(prev.cashEntries, prevCashEntries),
+        settings: prevSettings,
+        auditLogs: appendAudit(mergeMissingById(prev.auditLogs, prevAuditLogs), {
+          screen: 'backup',
+          action: 'restore',
+          entityType: 'undo',
+          entityId: 'clear_all',
+          actor: currentUser?.username,
+          summary: 'Undid: All ledger data cleared',
+        }),
+      }));
+    });
+  }, [backups, currentUser?.username, db, isOwner, notify]);
 
   const value: AppContextValue = {
     db,
@@ -1902,6 +2381,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeScreen,
     selectedDate,
     saveStatus,
+    saveError,
+    isLoading,
+    loadError,
+    corruptRawData,
+    retryLoad,
+    recoverFromDatabase,
+    resetCorruptStorage,
     toasts,
     setActiveScreen,
     setSelectedDate,

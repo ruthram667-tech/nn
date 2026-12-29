@@ -185,7 +185,79 @@ export function computeStockSummary(
 }
 
 /**
- * Compute daily net charge for a party (gross - commission - return credit).
+ * Determine whether a bill-targeted Extra applies to `partyId` on `date`.
+ * Monthly extras dated on day 29–31 apply on the last day of shorter months (min(day, lastDayOfMonth)).
+ */
+export function extraAppliesOnDate(extra: ExtraItem, partyId: string, date: string): boolean {
+  if (!extra.active || extra.target !== 'bill') return false;
+  if (extra.partyId && extra.partyId !== partyId) return false;
+  if (extra.frequency === 'one_time') return extra.date === date;
+
+  const dateMonth = date.slice(0, 7);
+  const startMonth = extra.date.slice(0, 7);
+  if (!dateMonth || !startMonth || dateMonth < startMonth) return false;
+
+  const rawDay = parseInt(extra.date.slice(8, 10), 10) || 1;
+  const effectiveDay = Math.min(rawDay, getDaysInMonth(dateMonth));
+  const actualDay = parseInt(date.slice(8, 10), 10);
+  return actualDay === effectiveDay;
+}
+
+/** Collect every date in [fromDate, toDate] (inclusive) on which any bill-targeted extra applies. */
+export function collectExtraDatesInRange(
+  party: Party,
+  fromDate: string,
+  toDate: string,
+  extras: ExtraItem[]
+): string[] {
+  if (fromDate > toDate || extras.length === 0) return [];
+  const result: string[] = [];
+  const months = listMonthsInRange(fromDate, toDate);
+
+  for (const ex of extras) {
+    if (!ex.active || ex.target !== 'bill') continue;
+    if (ex.partyId && ex.partyId !== party.id) continue;
+
+    if (ex.frequency === 'one_time') {
+      if (ex.date >= fromDate && ex.date <= toDate) result.push(ex.date);
+      continue;
+    }
+
+    const startMonth = ex.date.slice(0, 7);
+    const rawDay = parseInt(ex.date.slice(8, 10), 10) || 1;
+    for (const month of months) {
+      if (month < startMonth) continue;
+      const effectiveDay = Math.min(rawDay, getDaysInMonth(month));
+      const candidate = `${month}-${String(effectiveDay).padStart(2, '0')}`;
+      if (candidate >= fromDate && candidate <= toDate) {
+        result.push(candidate);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Compute Cash Book opening cash for a date range [fromDate, ...],
+ * including the configured base opening balance plus ALL earlier entries (date < fromDate).
+ */
+export function computeCashBookOpeningForDate(
+  fromDate: string,
+  baseOpeningPaise: Paise,
+  entries: CashBookEntry[]
+): Paise {
+  let balance = Math.trunc(baseOpeningPaise || 0);
+  for (const entry of entries) {
+    if (entry.date < fromDate) {
+      if (entry.type === 'income') balance += entry.amountPaise || 0;
+      else balance -= entry.amountPaise || 0;
+    }
+  }
+  return balance;
+}
+
+/**
+ * Compute daily net charge for a party (gross - commission - return credit + extras).
  * Reused for both single-day billing and cumulative running balance calculations.
  */
 export function computePartyBillForDate(
@@ -251,16 +323,8 @@ export function computePartyBillForDate(
     };
   });
 
-  const monthPrefix = date.slice(0, 7);
   const extraLines: PartyBillExtraLine[] = extras
-    .filter((ex) => ex.active && ex.target === 'bill')
-    .filter((ex) => !ex.partyId || ex.partyId === party.id)
-    .filter((ex) => {
-      if (ex.frequency === 'one_time') return ex.date === date;
-      const startMonth = ex.date.slice(0, 7);
-      const targetDay = ex.date.slice(8, 10) || '01';
-      return monthPrefix >= startMonth && date.slice(8, 10) === targetDay;
-    })
+    .filter((ex) => extraAppliesOnDate(ex, party.id, date))
     .map((extra) => ({
       extra,
       amountPaise: extra.type === 'income' ? extra.amountPaise : -extra.amountPaise,
@@ -326,17 +390,14 @@ export function computePartyBalanceBeforeDate(
       activeDates.add(p.date);
     }
   }
-  for (const ex of db.extras ?? []) {
-    if (
-      ex.active &&
-      ex.target === 'bill' &&
-      (!ex.partyId || ex.partyId === party.id) &&
-      ex.frequency === 'one_time' &&
-      ex.date >= party.openingBalanceDate &&
-      ex.date < targetDate
-    ) {
-      activeDates.add(ex.date);
-    }
+  const endBeforeTarget = shiftDateISO(targetDate, -1);
+  for (const d of collectExtraDatesInRange(
+    party,
+    party.openingBalanceDate,
+    endBeforeTarget,
+    db.extras ?? []
+  )) {
+    activeDates.add(d);
   }
 
   let running = party.openingBalancePaise;
@@ -389,6 +450,7 @@ export interface PartyStatementRow {
   grossPaise: Paise;
   commissionPaise: Paise;
   returnCreditPaise: Paise;
+  extrasTotalPaise: Paise;
   netPaise: Paise;
   paidPaise: Paise;
   runningBalancePaise: Paise;
@@ -404,6 +466,7 @@ export function computePartyStatement(
   rows: PartyStatementRow[];
   closingBalancePaise: Paise;
   totalNetPaise: Paise;
+  totalExtrasPaise: Paise;
   totalPaidPaise: Paise;
   totalSuppliedQty: number;
   totalReturnedQty: number;
@@ -418,6 +481,9 @@ export function computePartyStatement(
   }
   for (const p of db.payments) {
     if (p.partyId === party.id && p.date >= fromDate && p.date <= toDate) dates.add(p.date);
+  }
+  for (const d of collectExtraDatesInRange(party, fromDate, toDate, db.extras ?? [])) {
+    dates.add(d);
   }
 
   let running = openingBalancePaise;
@@ -443,6 +509,7 @@ export function computePartyStatement(
       grossPaise: bill.grossPaise,
       commissionPaise: bill.commissionPaise,
       returnCreditPaise: bill.returnCreditPaise,
+      extrasTotalPaise: bill.extrasTotalPaise,
       netPaise: bill.netPaise,
       paidPaise: bill.paidPaise,
       runningBalancePaise: running,
@@ -454,6 +521,7 @@ export function computePartyStatement(
     rows,
     closingBalancePaise: running,
     totalNetPaise: rows.reduce((s, r) => s + r.netPaise, 0),
+    totalExtrasPaise: rows.reduce((s, r) => s + r.extrasTotalPaise, 0),
     totalPaidPaise: rows.reduce((s, r) => s + r.paidPaise, 0),
     totalSuppliedQty: rows.reduce((s, r) => s + r.suppliedQty, 0),
     totalReturnedQty: rows.reduce((s, r) => s + r.returnedQty, 0),

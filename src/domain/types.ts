@@ -257,6 +257,34 @@ export interface AgencySettings {
   lastManualBackupDate: string | null;
 }
 
+export interface EmployeeSupplyEntry {
+  id: string;
+  date: string;
+  employeeId: string;
+  publicationId: string;
+  quantity: number;
+  updatedAt: string;
+}
+
+export interface EmployeeReturnEntry {
+  id: string;
+  date: string;
+  employeeId: string;
+  publicationId: string;
+  quantity: number;
+  updatedAt: string;
+}
+
+export interface SkippedDeliveryEntry {
+  id: string;
+  date: string;
+  partyId: string;
+  /** When omitted, skips all newspapers for this customer on this date. */
+  publicationId?: string;
+  note?: string;
+  updatedAt: string;
+}
+
 export interface LedgerDatabase {
   schemaVersion: number;
   createdAt: string;
@@ -267,11 +295,14 @@ export interface LedgerDatabase {
   publications: Publication[];
   rateRules: RateRule[];
   employees: Employee[];
+  employeeSupplies: EmployeeSupplyEntry[];
+  employeeReturns: EmployeeReturnEntry[];
   attendance: AttendanceEntry[];
   salaryAdvances: SalaryAdvance[];
   extras: ExtraItem[];
   parties: Party[];
   partyNameHistory: string[];
+  skippedDeliveries: SkippedDeliveryEntry[];
   purchases: PurchaseEntry[];
   supplies: SupplyEntry[];
   returns: ReturnEntry[];
@@ -281,6 +312,21 @@ export interface LedgerDatabase {
   auditLogs: AuditLogEntry[];
   settings: AgencySettings;
 }
+
+export type SaveResult = { ok: true } | { ok: false; error: string };
+
+export type LoadDatabaseResult =
+  | {
+      ok: true;
+      db: LedgerDatabase;
+      migratedFromVersion?: number;
+      preMigrationBackupSaved?: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      rawData: string | null;
+    };
 
 export interface DashboardSummary {
   date: string;
@@ -413,7 +459,7 @@ export interface BackupSnapshot {
   id: string;
   createdAt: string;
   label: string;
-  reason: 'auto_daily' | 'manual' | 'pre_restore';
+  reason: 'auto_daily' | 'manual' | 'pre_restore' | 'pre_migration';
   schemaVersion: number;
   data: LedgerDatabase;
 }

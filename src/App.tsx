@@ -27,6 +27,7 @@ import type { ScreenId } from './domain/types';
 import { STRINGS, weekdayLabel } from './i18n/strings';
 import { AppProvider, OWNER_ONLY_SCREENS, useApp } from './state/AppContext';
 import { Badge, Button, ToastStack } from './components/ui';
+import { RecoveryScreen } from './components/RecoveryScreen';
 import { AuthScreen } from './screens/AuthScreen';
 import { SetupWizardScreen } from './screens/SetupWizardScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
@@ -98,6 +99,7 @@ const MOBILE_PRIMARY: Array<{ id: ScreenId; label: string; icon: typeof Home }> 
 const AppShell: React.FC = () => {
   const {
     db,
+    backups,
     currentUser,
     isOwner,
     isBackupDue,
@@ -106,10 +108,48 @@ const AppShell: React.FC = () => {
     selectedDate,
     setSelectedDate,
     saveStatus,
+    saveError,
+    isLoading,
+    loadError,
+    corruptRawData,
+    retryLoad,
+    recoverFromDatabase,
+    resetCorruptStorage,
     logout,
   } = useApp();
 
   const [moreOpen, setMoreOpen] = useState(false);
+
+  // Wait for async IndexedDB hydration before rendering Auth/Wizard so returning users never flash "Create Agency"
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-6">
+        <div className="text-center">
+          <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-[var(--border-ledger)] border-t-[var(--accent-primary)]" />
+          <div className="mt-3 text-base font-semibold text-[var(--ink-primary)]">
+            Loading ledger database...
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Safe recovery screen if IndexedDB is unavailable/blocked or saved data is corrupt
+  if (loadError !== null) {
+    return (
+      <>
+        <RecoveryScreen
+          error={loadError}
+          rawData={corruptRawData}
+          backups={backups}
+          onRetry={retryLoad}
+          onRestoreDb={recoverFromDatabase}
+          onResetFresh={resetCorruptStorage}
+        />
+        <ToastStack />
+      </>
+    );
+  }
 
   // Login / Create Agency is the ONLY gate
   if (!currentUser) {
@@ -296,14 +336,25 @@ const AppShell: React.FC = () => {
 
           <div className="flex items-center gap-2">
             <span
+              title={saveStatus === 'error' ? saveError ?? 'Save failed' : undefined}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
                 saveStatus === 'saved'
                   ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
+                  : saveStatus === 'error'
+                  ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
                   : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
               }`}
             >
-              <Check className="h-3.5 w-3.5" />
-              {saveStatus === 'saved' ? STRINGS.saved : STRINGS.saving}
+              {saveStatus === 'error' ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              ) : (
+                <Check className="h-3.5 w-3.5" />
+              )}
+              {saveStatus === 'saved'
+                ? STRINGS.saved
+                : saveStatus === 'error'
+                ? 'Save Failed'
+                : STRINGS.saving}
             </span>
             <button
               type="button"
@@ -317,6 +368,21 @@ const AppShell: React.FC = () => {
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 pb-24 sm:p-6 lg:pb-8">
+          {saveStatus === 'error' && (
+            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-4 py-2.5 text-sm text-[var(--accent-due)]">
+              <div className="flex items-center gap-2 font-medium">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  Changes could not be saved: {saveError || 'Storage error.'} Download a JSON backup right away so nothing is lost.
+                </span>
+              </div>
+              {isOwner && activeScreen !== 'backup' && (
+                <Button size="sm" variant="danger" onClick={() => setActiveScreen('backup')}>
+                  Download Backup
+                </Button>
+              )}
+            </div>
+          )}
           {isBackupDue && activeScreen !== 'backup' && (
             <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-2.5 text-sm text-[var(--accent-amber)]">
               <div className="flex items-center gap-2 font-medium">

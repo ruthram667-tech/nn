@@ -1,10 +1,11 @@
-import type { BackupSnapshot, LedgerDatabase } from '../domain/types';
+import type { BackupSnapshot, LedgerDatabase, LoadDatabaseResult, SaveResult } from '../domain/types';
 import { CURRENT_SCHEMA_VERSION, createDefaultSettings, createEmptyDatabase } from '../domain/seed';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 
-// v2 starts completely clean (zero seeded/sample ledger data) and purges legacy v1 keys.
+// v2 key retained for seamless in-place migration to schema v4 (no silent data loss).
 export const DB_STORAGE_KEY = 'tn_news_agency_db_v2';
 export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v2';
+export const PRE_MIGRATION_BACKUP_KEY = 'tn_news_agency_pre_migration_backup_v4';
 const LEGACY_KEYS = ['tn_news_agency_db_v1', 'tn_news_agency_backups_v1'];
 export const MAX_LOCAL_BACKUPS = 14;
 
@@ -140,6 +141,16 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
       },
     };
   },
+  4: (raw) => {
+    // Preserve ALL v3 customers (parties), supplies, returns, payments, balances, users, extras, rates, etc.
+    return {
+      ...raw,
+      schemaVersion: 4,
+      employeeSupplies: Array.isArray(raw.employeeSupplies) ? raw.employeeSupplies : [],
+      employeeReturns: Array.isArray(raw.employeeReturns) ? raw.employeeReturns : [],
+      skippedDeliveries: Array.isArray(raw.skippedDeliveries) ? raw.skippedDeliveries : [],
+    };
+  },
 };
 
 export function runMigrations(raw: unknown): LedgerDatabase {
@@ -173,9 +184,12 @@ export function runMigrations(raw: unknown): LedgerDatabase {
   if (!Array.isArray(current.partyNameHistory)) current.partyNameHistory = [];
   if (!Array.isArray(current.users)) current.users = [];
   if (!Array.isArray(current.employees)) current.employees = [];
+  if (!Array.isArray(current.employeeSupplies)) current.employeeSupplies = [];
+  if (!Array.isArray(current.employeeReturns)) current.employeeReturns = [];
   if (!Array.isArray(current.attendance)) current.attendance = [];
   if (!Array.isArray(current.salaryAdvances)) current.salaryAdvances = [];
   if (!Array.isArray(current.extras)) current.extras = [];
+  if (!Array.isArray(current.skippedDeliveries)) current.skippedDeliveries = [];
   if (typeof current.setupCompleted !== 'boolean') current.setupCompleted = false;
 
   // Automatically strip any duplicate rows across all tables and remap references
@@ -203,22 +217,101 @@ export function validateBackupPayload(payload: unknown): { ok: true; db: LedgerD
   }
 }
 
-export function loadDatabaseFromStorage(): LedgerDatabase {
+function saveRawPreMigrationBackup(rawJson: string, fromVersion: number): boolean {
   try {
-    for (const key of LEGACY_KEYS) {
-      window.localStorage.removeItem(key);
-    }
-    const raw = window.localStorage.getItem(DB_STORAGE_KEY);
-    if (!raw) {
-      const empty = createEmptyDatabase();
-      saveDatabaseToStorage(empty);
-      return empty;
-    }
-    const parsed = JSON.parse(raw);
-    return runMigrations(parsed);
+    const payload = JSON.stringify({
+      savedAt: new Date().toISOString(),
+      fromSchemaVersion: fromVersion,
+      targetSchemaVersion: CURRENT_SCHEMA_VERSION,
+      rawJson,
+    });
+    window.localStorage.setItem(PRE_MIGRATION_BACKUP_KEY, payload);
+    return true;
   } catch {
-    return createEmptyDatabase();
+    return false;
   }
+}
+
+/**
+ * Safe database loader:
+ * - If no saved key exists, initializes a fresh empty database.
+ * - If saved data exists and is unreadable/corrupt, NEVER overwrites it — returns ok: false + rawData.
+ * - If saved data uses an older schemaVersion, saves a pre-migration backup snapshot BEFORE migrating.
+ */
+export function loadDatabaseResultFromStorage(): LoadDatabaseResult {
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(DB_STORAGE_KEY);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Browser storage could not be accessed.',
+      rawData: null,
+    };
+  }
+
+  if (raw === null) {
+    const empty = createEmptyDatabase();
+    const saveRes = saveDatabaseResultToStorage(empty);
+    if (!saveRes.ok) {
+      return { ok: false, error: saveRes.error, rawData: null };
+    }
+    return { ok: true, db: empty };
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        ok: false,
+        error: 'Saved data is not a valid ledger database object.',
+        rawData: raw,
+      };
+    }
+    const rec = parsed as Record<string, unknown>;
+    const rawVersion = typeof rec.schemaVersion === 'number' ? rec.schemaVersion : 0;
+
+    let preMigrationBackupSaved = false;
+    if (rawVersion < CURRENT_SCHEMA_VERSION) {
+      preMigrationBackupSaved = saveRawPreMigrationBackup(raw, rawVersion);
+    }
+
+    const migrated = runMigrations(parsed);
+
+    if (rawVersion < CURRENT_SCHEMA_VERSION) {
+      saveBackupSnapshot(
+        parsed as unknown as LedgerDatabase,
+        `Pre-migration Backup (v${rawVersion} -> v${CURRENT_SCHEMA_VERSION})`,
+        'pre_migration'
+      );
+      const saveRes = saveDatabaseResultToStorage(migrated);
+      if (!saveRes.ok) {
+        return { ok: false, error: saveRes.error, rawData: raw };
+      }
+      return {
+        ok: true,
+        db: migrated,
+        migratedFromVersion: rawVersion,
+        preMigrationBackupSaved,
+      };
+    }
+
+    return { ok: true, db: migrated };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Saved ledger data is corrupted or unreadable.',
+      rawData: raw,
+    };
+  }
+}
+
+export function loadDatabaseFromStorage(): LedgerDatabase {
+  const res = loadDatabaseResultFromStorage();
+  if (!res.ok) {
+    throw new Error(res.error);
+  }
+  return res.db;
 }
 
 export function clearAllStorage(): void {
@@ -233,13 +326,21 @@ export function clearAllStorage(): void {
   }
 }
 
-export function saveDatabaseToStorage(db: LedgerDatabase): boolean {
+export function saveDatabaseResultToStorage(db: LedgerDatabase): SaveResult {
   try {
     window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
-    return true;
-  } catch {
-    return false;
+    return { ok: true };
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to save data to browser storage (quota exceeded or storage blocked).';
+    return { ok: false, error: message };
   }
+}
+
+export function saveDatabaseToStorage(db: LedgerDatabase): boolean {
+  return saveDatabaseResultToStorage(db).ok;
 }
 
 export function loadBackupsFromStorage(): BackupSnapshot[] {

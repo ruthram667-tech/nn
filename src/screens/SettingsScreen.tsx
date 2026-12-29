@@ -51,6 +51,7 @@ export const SettingsScreen: React.FC = () => {
   } = useApp();
 
   const [tab, setTab] = useState<SetupTab>('backup');
+  const [backupBusy, setBackupBusy] = useState(false);
   const [cashOpening, setCashOpening] = useState(
     String(db.settings.cashBookOpeningBalancePaise / 100)
   );
@@ -75,6 +76,16 @@ export const SettingsScreen: React.FC = () => {
   const duplicateCount =
     deduplicateDatabase(db).totalRemoved + deduplicateBackups(backups).removed;
 
+  const runBackupAction = async (fn: () => Promise<unknown>) => {
+    if (backupBusy) return;
+    setBackupBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
   const handleFileRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -90,7 +101,7 @@ export const SettingsScreen: React.FC = () => {
       if (!window.confirm(`Restore data from "${file.name}"? Current data will be saved as a safety snapshot first.`)) {
         return;
       }
-      restoreFromDatabase(result.db, file.name);
+      await runBackupAction(() => restoreFromDatabase(result.db, file.name));
     } catch {
       notify('Invalid JSON backup file.', 'danger');
     }
@@ -143,31 +154,48 @@ export const SettingsScreen: React.FC = () => {
               </strong>
             </p>
             <div className="flex flex-wrap gap-2.5">
-              <Button variant="primary" onClick={() => createManualBackup(true)}>
+              <Button
+                variant="primary"
+                disabled={backupBusy}
+                onClick={() => void runBackupAction(() => createManualBackup(true))}
+              >
                 <Download className="h-4 w-4" />
                 Download Backup (JSON)
               </Button>
-              <Button variant="secondary" onClick={() => createManualBackup(false)}>
+              <Button
+                variant="secondary"
+                disabled={backupBusy}
+                onClick={() => void runBackupAction(() => createManualBackup(false))}
+              >
                 <DatabaseBackup className="h-4 w-4" />
                 Save Local Snapshot
               </Button>
-              <Button variant="secondary" onClick={() => fileInputRef.current?.click()}>
+              <Button
+                variant="secondary"
+                disabled={backupBusy}
+                onClick={() => fileInputRef.current?.click()}
+              >
                 <Upload className="h-4 w-4" />
                 Restore from JSON
               </Button>
-              <Button variant="secondary" onClick={removeDuplicateData}>
+              <Button
+                variant="secondary"
+                disabled={backupBusy}
+                onClick={() => void runBackupAction(removeDuplicateData)}
+              >
                 <Trash2 className="h-4 w-4" />
                 Remove Duplicates ({duplicateCount})
               </Button>
               <Button
                 variant="danger"
+                disabled={backupBusy}
                 onClick={() => {
                   if (
                     window.confirm(
                       'Permanently clear ALL ledger entries, newspapers, parties, employees, and backups? (Your owner login stays intact.)'
                     )
                   ) {
-                    clearAllData();
+                    void runBackupAction(clearAllData);
                   }
                 }}
               >
@@ -205,9 +233,10 @@ export const SettingsScreen: React.FC = () => {
                     <Button
                       size="sm"
                       variant="primary"
+                      disabled={backupBusy}
                       onClick={() => {
                         if (window.confirm(`Restore snapshot "${snap.label}"?`)) {
-                          restoreFromDatabase(snap.data, snap.label);
+                          void runBackupAction(() => restoreFromDatabase(snap.data, snap.label));
                         }
                       }}
                     >

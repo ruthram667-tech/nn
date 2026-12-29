@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampReturnQty,
+  computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeDashboardSummary,
+  computePartyBalanceBeforeDate,
   computePartyBill,
   computePartyStatement,
   computeProfitSummary,
   computePurchaseRows,
   computeSalarySheet,
   computeStockSummary,
+  extraAppliesOnDate,
   resolveRateRule,
 } from '../calculations';
 import { createUserRecord, normalizeRecoveryCode, verifySecretPBKDF2 } from '../auth';
@@ -16,12 +19,20 @@ import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } fro
 import { createEmptyDatabase } from '../seed';
 import { TEST_LEDGER_DATE, createTestLedgerFixture } from './ledger-fixture';
 import { deduplicateBackups, deduplicateDatabase } from '../deduplicate';
-import { runMigrations, validateBackupPayload } from '../../db/storage';
+import {
+  BACKUPS_STORAGE_KEY,
+  DB_STORAGE_KEY,
+  PRE_MIGRATION_BACKUP_KEY,
+  loadDatabaseResultFromStorage,
+  runMigrations,
+  saveDatabaseResultToStorage,
+  validateBackupPayload,
+} from '../../db/storage';
 
 describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
   it('starts a brand-new install completely empty (zero newspapers, rates, parties, users, or records)', () => {
     const empty = createEmptyDatabase();
-    expect(empty.schemaVersion).toBe(3);
+    expect(empty.schemaVersion).toBe(4);
     expect(empty.setupCompleted).toBe(false);
     expect(empty.users).toHaveLength(0);
     expect(empty.publications).toHaveLength(0);
@@ -229,7 +240,7 @@ describe('Integer paise math and configurable rules', () => {
     const bad = validateBackupPayload({ foo: 'bar' });
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
   });
 
   it('hashes owner passwords and one-time recovery codes using salted PBKDF2', async () => {
@@ -509,7 +520,7 @@ describe('Integer paise math and configurable rules', () => {
       },
     };
     const migrated = runMigrations(v1Raw);
-    expect(migrated.schemaVersion).toBe(3);
+    expect(migrated.schemaVersion).toBe(4);
     expect(migrated.setupCompleted).toBe(true); // Existing agency skips wizard!
     expect(migrated.users).toHaveLength(0); // Only prompts to create Owner account
     expect(migrated.returns).toHaveLength(1);
@@ -598,5 +609,211 @@ describe('Integer paise math and configurable rules', () => {
     ]);
     expect(bakCheck.snapshots).toHaveLength(1);
     expect(bakCheck.removed).toBe(1);
+  });
+});
+
+function createMockLocalStorage(failSet = false) {
+  const store = new Map<string, string>();
+  return {
+    store,
+    api: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failSet) throw new Error('QuotaExceededError: Storage full');
+        store.set(key, String(value));
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+      clear: () => store.clear(),
+    },
+  };
+}
+
+describe('Phase 1: Schema v4 safety & calculation bug fixes', () => {
+  it('never overwrites corrupt saved data and returns ok: false with rawData', () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const mock = createMockLocalStorage();
+    mock.store.set(DB_STORAGE_KEY, '{corrupt json!!!');
+    (globalThis as Record<string, unknown>).window = { localStorage: mock.api };
+    try {
+      const res = loadDatabaseResultFromStorage();
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.rawData).toBe('{corrupt json!!!');
+      }
+      // Original raw corrupt payload must remain untouched!
+      expect(mock.store.get(DB_STORAGE_KEY)).toBe('{corrupt json!!!');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  });
+
+  it('returns save failure error instead of claiming saved when storage throws', () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const mock = createMockLocalStorage(true);
+    (globalThis as Record<string, unknown>).window = { localStorage: mock.api };
+    try {
+      const res = saveDatabaseResultToStorage(createEmptyDatabase());
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toContain('QuotaExceededError');
+      }
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  });
+
+  it('saves a pre-migration backup before upgrading v3 -> v4 and preserves all balances', () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const mock = createMockLocalStorage();
+    const v3Db = {
+      ...createTestLedgerFixture(),
+      schemaVersion: 3,
+      setupCompleted: true,
+    };
+    const rawV3 = JSON.stringify(v3Db);
+    mock.store.set(DB_STORAGE_KEY, rawV3);
+    (globalThis as Record<string, unknown>).window = { localStorage: mock.api };
+    try {
+      const res = loadDatabaseResultFromStorage();
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.migratedFromVersion).toBe(3);
+      expect(res.preMigrationBackupSaved).toBe(true);
+      expect(res.db.schemaVersion).toBe(4);
+      expect(res.db.employeeSupplies).toEqual([]);
+      expect(res.db.employeeReturns).toEqual([]);
+      expect(res.db.skippedDeliveries).toEqual([]);
+
+      // Pre-migration backup recorded in dedicated key and backups list
+      const rawBackup = mock.store.get(PRE_MIGRATION_BACKUP_KEY);
+      expect(rawBackup).toBeDefined();
+      expect(JSON.parse(rawBackup!).fromSchemaVersion).toBe(3);
+      expect(JSON.parse(rawBackup!).rawJson).toBe(rawV3);
+
+      const snaps = JSON.parse(mock.store.get(BACKUPS_STORAGE_KEY) ?? '[]');
+      expect(snaps.some((s: { reason: string }) => s.reason === 'pre_migration')).toBe(true);
+
+      // Customer balance unchanged after v3 -> v4 migration
+      const neel = res.db.parties.find((p) => p.id === 'neelakandan')!;
+      expect(computePartyBill(neel, TEST_LEDGER_DATE, res.db).newBalancePaise).toBe(149500);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  });
+
+  it('applies monthly extras dated 29-31 on min(day, lastDayOfMonth) and carries them forward', () => {
+    const db = createEmptyDatabase();
+    db.parties.push({
+      id: 'p-1',
+      nameTa: 'Customer',
+      nameEn: 'Customer',
+      phone: '',
+      area: '',
+      isHome: false,
+      isIndividualHouse: true,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-01-01',
+      defaultQty: {},
+      sortOrder: 1,
+      active: true,
+    });
+    const monthly31 = {
+      id: 'ex-m31',
+      name: 'Monthly Service Fee',
+      amountPaise: 5000, // ₹50
+      type: 'income' as const,
+      target: 'bill' as const,
+      frequency: 'monthly' as const,
+      date: '2026-01-31',
+      partyId: 'p-1',
+      active: true,
+    };
+    db.extras.push(monthly31);
+
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2026-01-31')).toBe(true);
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2026-02-28')).toBe(true);
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2026-02-27')).toBe(false);
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2026-03-31')).toBe(true);
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2026-04-30')).toBe(true);
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2028-02-29')).toBe(true); // Leap year!
+    expect(extraAppliesOnDate(monthly31, 'p-1', '2028-02-28')).toBe(false);
+
+    // Even with zero supplies/returns/payments, Jan 31 + Feb 28 + Mar 31 = 3 × ₹50 = ₹150 carried into Apr 1
+    expect(computePartyBalanceBeforeDate(db.parties[0], '2026-04-01', db)).toBe(15000);
+  });
+
+  it('keeps Party Statement closing balance identical to Party Bill with one-time and monthly extras', () => {
+    const db = createTestLedgerFixture();
+    db.extras.push(
+      {
+        id: 'ex-once',
+        name: 'Festival Delivery',
+        amountPaise: 10000, // ₹100
+        type: 'income',
+        target: 'bill',
+        frequency: 'one_time',
+        date: '2026-12-03',
+        partyId: 'neelakandan',
+        active: true,
+      },
+      {
+        id: 'ex-month-31',
+        name: 'Monthly Handling',
+        amountPaise: 5000, // ₹50
+        type: 'income',
+        target: 'bill',
+        frequency: 'monthly',
+        date: '2026-12-31',
+        partyId: 'neelakandan',
+        active: true,
+      },
+      {
+        id: 'ex-discount',
+        name: 'Goodwill Discount',
+        amountPaise: 2500, // -₹25
+        type: 'expense',
+        target: 'bill',
+        frequency: 'one_time',
+        date: '2027-02-10',
+        partyId: 'neelakandan',
+        active: true,
+      }
+    );
+    const neel = db.parties.find((p) => p.id === 'neelakandan')!;
+    const endDate = '2027-02-28'; // Triggers Jan 31 and Feb 28 monthly extras too
+    const stmt = computePartyStatement(neel, '2026-12-01', endDate, db);
+    const bill = computePartyBill(neel, endDate, db);
+
+    expect(stmt.closingBalancePaise).toBe(bill.newBalancePaise);
+    // 100 (Dec 3) + 50 (Dec 31) + 50 (Jan 31) - 25 (Feb 10) + 50 (Feb 28) = ₹225
+    expect(stmt.totalExtrasPaise).toBe(22500);
+    // Base closing 1495 + 225 extras = ₹1,720
+    expect(stmt.closingBalancePaise).toBe(149500 + 22500);
+  });
+
+  it('includes all prior cash entries strictly before fromDate in Cash Book opening balance', () => {
+    const entries = [
+      { id: 'c1', date: '2026-11-10', type: 'income' as const, headId: 'h1', description: 'Old in', amountPaise: 200000, createdAt: '' },
+      { id: 'c2', date: '2026-11-25', type: 'expense' as const, headId: 'h2', description: 'Old out', amountPaise: 50000, createdAt: '' },
+      { id: 'c3', date: '2026-12-01', type: 'income' as const, headId: 'h1', description: 'Range in', amountPaise: 30000, createdAt: '' },
+      { id: 'c4', date: '2026-12-05', type: 'expense' as const, headId: 'h2', description: 'Range out', amountPaise: 10000, createdAt: '' },
+    ];
+    // Base ₹5,000 + ₹2,000 - ₹500 = ₹6,500 opening on 2026-12-01
+    expect(computeCashBookOpeningForDate('2026-12-01', 500000, entries)).toBe(650000);
+    const inRange = entries.filter((e) => e.date >= '2026-12-01' && e.date <= '2026-12-31');
+    const summary = computeCashBookSummary(
+      inRange,
+      [],
+      computeCashBookOpeningForDate('2026-12-01', 500000, entries)
+    );
+    expect(summary.openingBalancePaise).toBe(650000);
+    expect(summary.closingBalancePaise).toBe(650000 + 30000 - 10000);
   });
 });
