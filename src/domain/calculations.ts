@@ -4,12 +4,16 @@ import type {
   CashBookEntry,
   CashBookHead,
   CashBookSummary,
+  DashboardOverview,
   DashboardSummary,
   Employee,
   EmployeeSupplySheetRow,
   EmployeeSupplySheetSummary,
   ExtraItem,
   LedgerDatabase,
+  MonthlyCustomerBill,
+  MonthlyCustomerBillExtraLine,
+  MonthlyCustomerBillLine,
   Paise,
   Party,
   PartyBill,
@@ -22,6 +26,7 @@ import type {
   RateRule,
   ReturnEntry,
   SalarySheetRow,
+  SkippedDeliveryEntry,
   StockRow,
   StockSummary,
   SupplyEntry,
@@ -568,15 +573,77 @@ export function computeCashBookSummary(
   };
 }
 
+export interface EmployeeDailySupplyReportRow {
+  employee: Employee;
+  suppliedQty: number;
+  salesQty: number;
+  returnQty: number;
+  netQty: number;
+}
+
+/**
+ * Employee Daily Supply Sheet report (aggregated across all active newspapers on `date`).
+ * Columns: Employee, Supplied, Sales, Return, Net.
+ * Strictly Employees only (active + inactive with recorded entries on `date`).
+ */
+export function computeEmployeeDailySupplyReport(
+  date: string,
+  db: LedgerDatabase
+): {
+  rows: EmployeeDailySupplyReportRow[];
+  totalSuppliedQty: number;
+  totalSalesQty: number;
+  totalReturnQty: number;
+  totalNetQty: number;
+} {
+  const supByEmp = new Map<string, number>();
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.date === date) supByEmp.set(s.employeeId, (supByEmp.get(s.employeeId) ?? 0) + (s.quantity || 0));
+  }
+  const retByEmp = new Map<string, number>();
+  for (const r of db.employeeReturns ?? []) {
+    if (r.date === date) retByEmp.set(r.employeeId, (retByEmp.get(r.employeeId) ?? 0) + (r.quantity || 0));
+  }
+
+  const eligible = (db.employees ?? [])
+    .filter((emp) => emp.active || (supByEmp.get(emp.id) ?? 0) > 0 || (retByEmp.get(emp.id) ?? 0) > 0)
+    .sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      return a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+    });
+
+  const rows: EmployeeDailySupplyReportRow[] = eligible.map((employee) => {
+    const suppliedQty = supByEmp.get(employee.id) ?? 0;
+    const returnQty = retByEmp.get(employee.id) ?? 0;
+    const salesQty = Math.max(0, suppliedQty - returnQty);
+    return {
+      employee,
+      suppliedQty,
+      salesQty,
+      returnQty,
+      netQty: suppliedQty - returnQty,
+    };
+  });
+
+  return {
+    rows,
+    totalSuppliedQty: rows.reduce((s, r) => s + r.suppliedQty, 0),
+    totalSalesQty: rows.reduce((s, r) => s + r.salesQty, 0),
+    totalReturnQty: rows.reduce((s, r) => s + r.returnQty, 0),
+    totalNetQty: rows.reduce((s, r) => s + r.netQty, 0),
+  };
+}
+
 export interface PublicationSalesRow {
   publication: Publication;
   receivedQty: number;
-  suppliedQty: number;
-  returnedQty: number;
-  netSoldQty: number;
-  balanceQty: number;
-  grossSalesPaise: Paise;
-  balanceValuePaise: Paise;
+  purchaseDirectSalesQty: number;
+  purchaseDirectSalesPaise: Paise;
+  employeeSupplySalesQty: number;
+  /** Display-only Employee Supply Sheet amount (never combined into Profit revenue). */
+  employeeSupplySalesPaise: Paise;
+  /** Disjoint sum: Purchase Direct Sales + Employee Supply Sheet Sales (no double-counting). */
+  totalSoldQty: number;
 }
 
 export function computePublicationSalesRange(
@@ -585,48 +652,55 @@ export function computePublicationSalesRange(
   db: LedgerDatabase
 ): PublicationSalesRow[] {
   const pubList = [...db.publications].sort((a, b) => a.sortOrder - b.sortOrder);
-  const partyById = new Map(db.parties.map((p) => [p.id, p]));
+
+  // Collect every date in [fromDate, toDate] that has Purchase or Employee Supply/Return activity
+  const dates = new Set<string>();
+  for (const p of db.purchases) {
+    if (p.date >= fromDate && p.date <= toDate) dates.add(p.date);
+  }
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.date >= fromDate && s.date <= toDate) dates.add(s.date);
+  }
+  for (const r of db.employeeReturns ?? []) {
+    if (r.date >= fromDate && r.date <= toDate) dates.add(r.date);
+  }
+
+  const acc = new Map<string, PublicationSalesRow>();
+  for (const pub of pubList) {
+    acc.set(pub.id, {
+      publication: pub,
+      receivedQty: 0,
+      purchaseDirectSalesQty: 0,
+      purchaseDirectSalesPaise: 0,
+      employeeSupplySalesQty: 0,
+      employeeSupplySalesPaise: 0,
+      totalSoldQty: 0,
+    });
+  }
+
+  for (const d of [...dates].sort()) {
+    for (const pRow of computePurchaseRows(d, db)) {
+      const target = acc.get(pRow.publication.id);
+      if (!target) continue;
+      target.receivedQty += pRow.receivedQty;
+      target.purchaseDirectSalesQty += pRow.salesQty;
+      target.purchaseDirectSalesPaise += pRow.salesAmountPaise;
+    }
+    for (const pub of pubList) {
+      const target = acc.get(pub.id);
+      if (!target) continue;
+      const sheet = computeEmployeeSupplySheet(d, pub.id, db);
+      if (!sheet) continue;
+      target.employeeSupplySalesQty += Math.max(0, sheet.netSuppliedBalanceQty);
+      target.employeeSupplySalesPaise += sheet.salesAmountPaise;
+    }
+  }
 
   return pubList.map((pub) => {
-    const purchases = db.purchases.filter(
-      (p) => p.publicationId === pub.id && p.date >= fromDate && p.date <= toDate
-    );
-    const supplies = db.supplies.filter(
-      (s) =>
-        s.publicationId === pub.id &&
-        s.date >= fromDate &&
-        s.date <= toDate &&
-        (db.settings.includeHomeInStock || !partyById.get(s.partyId)?.isHome)
-    );
-    const returns = db.returns.filter(
-      (r) => r.publicationId === pub.id && r.date >= fromDate && r.date <= toDate
-    );
-
-    const receivedQty = purchases.reduce((s, p) => s + (p.quantity || 0), 0);
-    const suppliedQty = supplies.reduce((s, p) => s + (p.quantity || 0), 0);
-    const returnedQty = returns.reduce((s, r) => s + (r.quantity || 0), 0);
-    const netSoldQty =
-      suppliedQty - (db.settings.returnMode === 'restock_only' ? 0 : returnedQty);
-    const balanceQty =
-      receivedQty - suppliedQty + (db.settings.returnMode === 'credit_only' ? 0 : returnedQty);
-
-    const grossSalesPaise = supplies.reduce((sum, s) => {
-      const { rule } = resolveRateRule(pub.id, s.date, db.rateRules);
-      return sum + lineTotalPaise(s.quantity || 0, rule?.ratePaise ?? 0);
-    }, 0);
-
-    const { rule: endRule } = resolveRateRule(pub.id, toDate, db.rateRules);
-    const balanceValuePaise = lineTotalPaise(balanceQty, endRule?.ratePaise ?? 0);
-
+    const row = acc.get(pub.id)!;
     return {
-      publication: pub,
-      receivedQty,
-      suppliedQty,
-      returnedQty,
-      netSoldQty,
-      balanceQty,
-      grossSalesPaise,
-      balanceValuePaise,
+      ...row,
+      totalSoldQty: row.purchaseDirectSalesQty + row.employeeSupplySalesQty,
     };
   });
 }
@@ -795,6 +869,296 @@ export function computeDashboardSummary(date: string, db: LedgerDatabase): Dashb
     currentCollectionPaise,
     totalPaise,
     closingBalancePaise,
+  };
+}
+
+function partyHasAssignedPapers(party: Party): boolean {
+  return Object.values(party.defaultQty ?? {}).some((q) => (q ?? 0) > 0);
+}
+
+/** Check whether a customer delivery is skipped on `date` (whole-day or per-paper). */
+export function isDeliverySkipped(
+  skippedDeliveries: SkippedDeliveryEntry[],
+  partyId: string,
+  date: string,
+  publicationId?: string
+): { skippedAll: boolean; skippedPaper: boolean } {
+  let skippedAll = false;
+  let skippedPaper = false;
+  for (const entry of skippedDeliveries) {
+    if (entry.partyId !== partyId || entry.date !== date) continue;
+    if (!entry.publicationId) {
+      skippedAll = true;
+    } else if (publicationId && entry.publicationId === publicationId) {
+      skippedPaper = true;
+    }
+  }
+  return { skippedAll, skippedPaper };
+}
+
+function computeMonthlyCustomerBillCore(
+  party: Party,
+  monthISO: string,
+  previousBalancePaise: Paise,
+  db: LedgerDatabase
+): MonthlyCustomerBill {
+  const daysInMonth = getDaysInMonth(monthISO);
+  const monthStart = `${monthISO}-01`;
+  const monthEnd = `${monthISO}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const sortedPubs = [...db.publications].sort((a, b) => a.sortOrder - b.sortOrder);
+  const assignedPubs = sortedPubs.filter((pub) => (party.defaultQty?.[pub.id] ?? 0) > 0);
+
+  const skipped = db.skippedDeliveries ?? [];
+  const skippedDatesAllSet = new Set<string>();
+  const skippedPaperKeysSet = new Set<string>();
+  for (const entry of skipped) {
+    if (entry.partyId !== party.id || !entry.date.startsWith(`${monthISO}-`)) continue;
+    if (!entry.publicationId) skippedDatesAllSet.add(entry.date);
+    else skippedPaperKeysSet.add(`${entry.date}|${entry.publicationId}`);
+  }
+
+  // Group billed quantities by (publicationId, sellingRatePaise) so mid-month rate changes appear cleanly
+  const lineBuckets = new Map<string, MonthlyCustomerBillLine>();
+  let totalSkippedCopies = 0;
+  let skippedDeductionPaise = 0;
+
+  const extraLines: MonthlyCustomerBillExtraLine[] = [];
+
+  for (let day = 1; day <= daysInMonth; day++) {
+    const date = `${monthISO}-${String(day).padStart(2, '0')}`;
+    const skippedAll = skippedDatesAllSet.has(date);
+
+    // Bill-targeted extras (one-time & monthly, respecting Phase 1 min(day, lastDayOfMonth) fix)
+    for (const extra of db.extras ?? []) {
+      if (extraAppliesOnDate(extra, party.id, date)) {
+        extraLines.push({
+          date,
+          extra,
+          amountPaise: extra.type === 'income' ? extra.amountPaise : -extra.amountPaise,
+        });
+      }
+    }
+
+    // Do not bill days strictly before customer's opening balance start date
+    if (date < party.openingBalanceDate) continue;
+
+    for (const pub of assignedPubs) {
+      const dailyQty = Math.max(0, Math.trunc(party.defaultQty[pub.id] ?? 0));
+      if (dailyQty <= 0) continue;
+
+      const { rule } = resolveRateRule(pub.id, date, db.rateRules);
+      const ratePaise = rule?.ratePaise ?? 0;
+      const isPaperSkipped = skippedAll || skippedPaperKeysSet.has(`${date}|${pub.id}`);
+
+      if (isPaperSkipped) {
+        totalSkippedCopies += dailyQty;
+        skippedDeductionPaise += lineTotalPaise(dailyQty, ratePaise);
+        continue;
+      }
+
+      const key = `${pub.id}::${ratePaise}`;
+      let bucket = lineBuckets.get(key);
+      if (!bucket) {
+        bucket = {
+          publication: pub,
+          ratePaise,
+          dailyQty,
+          billedDays: 0,
+          billedCopies: 0,
+          skippedCopies: 0,
+          commissionBps: getEffectiveCommissionBps(party, pub.id, db.settings),
+          grossPaise: 0,
+          commissionPaise: 0,
+          netPaise: 0,
+        };
+        lineBuckets.set(key, bucket);
+      }
+      bucket.billedDays += 1;
+      bucket.billedCopies += dailyQty;
+      bucket.grossPaise += lineTotalPaise(dailyQty, ratePaise);
+    }
+  }
+
+  // Fill commission & net per line; record skipped copies on matching publication lines where possible
+  const lines = [...lineBuckets.values()].map((line) => {
+    const commissionPaise = mulBps(line.grossPaise, line.commissionBps);
+    return {
+      ...line,
+      commissionPaise,
+      netPaise: line.grossPaise - commissionPaise,
+    };
+  });
+
+  // Sort lines by publication sortOrder, then rate ascending
+  lines.sort(
+    (a, b) =>
+      a.publication.sortOrder - b.publication.sortOrder ||
+      a.ratePaise - b.ratePaise
+  );
+
+  const grossPaise = lines.reduce((sum, l) => sum + l.grossPaise, 0);
+  const commissionPaise = lines.reduce((sum, l) => sum + l.commissionPaise, 0);
+  const extrasTotalPaise = extraLines.reduce((sum, xl) => sum + xl.amountPaise, 0);
+  const netBillPaise = grossPaise - commissionPaise + extrasTotalPaise;
+
+  const payments = db.payments
+    .filter((p) => p.partyId === party.id && p.date >= monthStart && p.date <= monthEnd)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const paidPaise = payments.reduce((sum, p) => sum + (p.amountPaise || 0), 0);
+
+  const totalDuePaise = previousBalancePaise + netBillPaise;
+  const closingBalancePaise = totalDuePaise - paidPaise;
+
+  return {
+    party,
+    monthISO,
+    daysInMonth,
+    lines,
+    extraLines,
+    extrasTotalPaise,
+    totalBilledCopies: lines.reduce((sum, l) => sum + l.billedCopies, 0),
+    totalSkippedCopies,
+    skippedDeductionPaise,
+    grossPaise,
+    commissionPaise,
+    netBillPaise,
+    previousBalancePaise,
+    totalDuePaise,
+    paidPaise,
+    closingBalancePaise,
+    payments,
+    skippedDatesAll: [...skippedDatesAllSet].sort(),
+    skippedPaperKeys: [...skippedPaperKeysSet].sort(),
+  };
+}
+
+/**
+ * Compute opening balance entering `monthISO` for a customer.
+ * - Customers with assigned newspapers (`defaultQty`) roll forward month-by-month
+ *   from `party.openingBalanceDate` using monthly bills minus payments.
+ * - Legacy daily-only customers without `defaultQty` fall back cleanly to
+ *   `computePartyBalanceBeforeDate` so historical records stay intact.
+ */
+export function computeCustomerMonthlyOpeningBalance(
+  party: Party,
+  monthISO: string,
+  db: LedgerDatabase
+): Paise {
+  const monthStart = `${monthISO}-01`;
+  if (monthStart <= party.openingBalanceDate) {
+    return party.openingBalancePaise;
+  }
+
+  if (!partyHasAssignedPapers(party)) {
+    return computePartyBalanceBeforeDate(party, monthStart, db);
+  }
+
+  const startMonth = party.openingBalanceDate.slice(0, 7);
+  if (!startMonth || startMonth >= monthISO) {
+    return party.openingBalancePaise;
+  }
+
+  // Build months strictly before `monthISO`
+  const [ey, em] = monthISO.split('-').map((n) => parseInt(n, 10));
+  const prevDate = new Date(ey, em - 2, 1);
+  const prevMonthEnd = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}-01`;
+  const priorMonths = listMonthsInRange(party.openingBalanceDate, prevMonthEnd).filter(
+    (m) => m < monthISO
+  );
+
+  let running = party.openingBalancePaise;
+  for (const m of priorMonths) {
+    const bill = computeMonthlyCustomerBillCore(party, m, running, db);
+    running = bill.closingBalancePaise;
+  }
+  return running;
+}
+
+/** Compute full monthly bill for a single Customer (`Party`). Never includes Employees. */
+export function computeMonthlyCustomerBill(
+  party: Party,
+  monthISO: string,
+  db: LedgerDatabase
+): MonthlyCustomerBill {
+  const previousBalancePaise = computeCustomerMonthlyOpeningBalance(party, monthISO, db);
+  return computeMonthlyCustomerBillCore(party, monthISO, previousBalancePaise, db);
+}
+
+/** Compute monthly bills for all active billable Customers (`Party` records only). */
+export function computeAllMonthlyCustomerBills(
+  monthISO: string,
+  db: LedgerDatabase
+): MonthlyCustomerBill[] {
+  return [...db.parties]
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.nameEn.localeCompare(b.nameEn))
+    .filter((p) => p.active && (!p.isHome || db.settings.billIndividualHouseCustomers))
+    .map((party) => computeMonthlyCustomerBill(party, monthISO, db));
+}
+
+/**
+ * Compute the 6 Dashboard KPI cards for the selected date's month:
+ * - Total Resources: Purchase Received copies in month (plus selected-day hint)
+ * - Total Revenue: Purchase Direct Sales Amount + Customer Monthly Net Billed Amount
+ *   (strictly excludes Employee Supply Sheet Sales Amount to prevent double-counting!)
+ * - Opening Balance: sum of customers' opening balances entering the month
+ * - Current Collection: customer payments received in the month
+ * - Total: Opening Balance + Total Revenue
+ * - Closing Balance: Total - Current Collection
+ */
+export function computeDashboardOverview(
+  selectedDate: string,
+  db: LedgerDatabase
+): DashboardOverview {
+  const monthISO = selectedDate.slice(0, 7);
+  const daysInMonth = getDaysInMonth(monthISO);
+  const monthStart = `${monthISO}-01`;
+  const monthEnd = `${monthISO}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const monthlyBills = computeAllMonthlyCustomerBills(monthISO, db);
+  const openingBalancePaise = monthlyBills.reduce((sum, b) => sum + b.previousBalancePaise, 0);
+  const customerMonthlyBilledPaise = monthlyBills.reduce((sum, b) => sum + b.netBillPaise, 0);
+  const currentCollectionPaise = monthlyBills.reduce((sum, b) => sum + b.paidPaise, 0);
+
+  // Sum Purchase Received and Purchase Direct Sales Amount across every date in the month
+  // (NEVER reads Employee Supply Sheet Sales Amount!)
+  let purchaseReceivedMonthQty = 0;
+  let purchaseReceivedDayQty = 0;
+  let purchaseDirectSalesPaise = 0;
+
+  const purchaseDatesInMonth = new Set<string>();
+  for (const p of db.purchases) {
+    if (p.date >= monthStart && p.date <= monthEnd) {
+      purchaseDatesInMonth.add(p.date);
+      purchaseReceivedMonthQty += p.quantity || 0;
+      if (p.date === selectedDate) {
+        purchaseReceivedDayQty += p.quantity || 0;
+      }
+    }
+  }
+  for (const d of purchaseDatesInMonth) {
+    for (const row of computePurchaseRows(d, db)) {
+      purchaseDirectSalesPaise += row.salesAmountPaise;
+    }
+  }
+
+  const totalRevenuePaise = purchaseDirectSalesPaise + customerMonthlyBilledPaise;
+  const totalPaise = openingBalancePaise + totalRevenuePaise;
+  const closingBalancePaise = totalPaise - currentCollectionPaise;
+
+  return {
+    date: selectedDate,
+    monthISO,
+    purchaseReceivedMonthQty,
+    purchaseReceivedDayQty,
+    purchaseDirectSalesPaise,
+    customerMonthlyBilledPaise,
+    totalRevenuePaise,
+    openingBalancePaise,
+    currentCollectionPaise,
+    totalPaise,
+    closingBalancePaise,
+    billableCustomerCount: monthlyBills.length,
   };
 }
 
@@ -1093,39 +1457,37 @@ export function computeExtrasSummary(
 
 /**
  * Compute Profit Report over [fromDate, toDate]:
- * Profit = Sales − Purchases − Salaries − Expenses + Extra Income
+ * - Sales Revenue = Purchase Direct Sales Amount + Customer Monthly Billed Amount
+ *   (strictly EXCLUDES Employee Supply Sheet Sales Amount so newspapers are never double-counted!)
+ * - Expenses = Cash Book expenses + Cash Book-targeted extra expenses
+ * - Extra Income = Cash Book-targeted extra income (bill-targeted extras are already inside Customer Monthly Billed!)
+ * - Net Profit = Sales Revenue − Purchases − Salaries − Expenses + Extra Income
  */
 export function computeProfitSummary(
   fromDate: string,
   toDate: string,
   db: LedgerDatabase
 ): ProfitSummary {
-  let salesPaise = 0;
-  const saleDates = new Set<string>();
-  for (const s of db.supplies) {
-    if (s.date >= fromDate && s.date <= toDate) saleDates.add(s.date);
+  const purchaseDates = new Set<string>();
+  for (const p of db.purchases) {
+    if (p.date >= fromDate && p.date <= toDate) purchaseDates.add(p.date);
   }
-  for (const r of db.returns) {
-    if (r.date >= fromDate && r.date <= toDate) saleDates.add(r.date);
-  }
-  for (const party of db.parties) {
-    if (!party.active) continue;
-    for (const d of saleDates) {
-      const bill = computePartyBillForDate(
-        party,
-        d,
-        0,
-        db.publications,
-        db.supplies,
-        db.returns,
-        [],
-        db.rateRules,
-        db.settings,
-        []
-      );
-      salesPaise += bill.netPaise;
+  let purchaseDirectSalesPaise = 0;
+  for (const d of purchaseDates) {
+    for (const row of computePurchaseRows(d, db)) {
+      purchaseDirectSalesPaise += row.salesAmountPaise;
     }
   }
+
+  let customerMonthlyBilledPaise = 0;
+  const months = listMonthsInRange(fromDate, toDate);
+  for (const monthISO of months) {
+    for (const bill of computeAllMonthlyCustomerBills(monthISO, db)) {
+      customerMonthlyBilledPaise += bill.netBillPaise;
+    }
+  }
+
+  const salesPaise = purchaseDirectSalesPaise + customerMonthlyBilledPaise;
 
   let purchasesPaise = 0;
   for (const p of db.purchases) {
@@ -1136,7 +1498,7 @@ export function computeProfitSummary(
   }
 
   let salariesPaise = 0;
-  for (const monthISO of listMonthsInRange(fromDate, toDate)) {
+  for (const monthISO of months) {
     const sheet = computeSalarySheet(monthISO, db);
     salariesPaise += sheet.reduce(
       (sum, r) => sum + Math.max(0, r.baseSalaryPaise - r.absenceDeductionPaise),
@@ -1148,9 +1510,17 @@ export function computeProfitSummary(
     .filter((c) => c.date >= fromDate && c.date <= toDate && c.type === 'expense')
     .reduce((sum, c) => sum + (c.amountPaise || 0), 0);
 
+  // Only include cashbook-targeted extras here; bill-targeted extras are already inside customerMonthlyBilledPaise
   const extrasSummary = computeExtrasSummary(fromDate, toDate, db);
-  const expensesPaise = cashExpensesPaise + extrasSummary.totalExpensePaise;
-  const extraIncomePaise = extrasSummary.totalIncomePaise;
+  const cashBookExtraIncomePaise = extrasSummary.items
+    .filter((i) => i.extra.target === 'cashbook' && i.extra.type === 'income')
+    .reduce((sum, i) => sum + i.totalPaise, 0);
+  const cashBookExtraExpensePaise = extrasSummary.items
+    .filter((i) => i.extra.target === 'cashbook' && i.extra.type === 'expense')
+    .reduce((sum, i) => sum + i.totalPaise, 0);
+
+  const expensesPaise = cashExpensesPaise + cashBookExtraExpensePaise;
+  const extraIncomePaise = cashBookExtraIncomePaise;
 
   const profitPaise =
     salesPaise - purchasesPaise - salariesPaise - expensesPaise + extraIncomePaise;
@@ -1158,6 +1528,8 @@ export function computeProfitSummary(
   return {
     fromDate,
     toDate,
+    purchaseDirectSalesPaise,
+    customerMonthlyBilledPaise,
     salesPaise,
     purchasesPaise,
     salariesPaise,

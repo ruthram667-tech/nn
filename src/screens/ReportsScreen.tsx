@@ -5,6 +5,7 @@ import {
   computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeEmployeeCollections,
+  computeEmployeeDailySupplyReport,
   computeExtrasSummary,
   computePartyStatement,
   computeProfitSummary,
@@ -44,13 +45,13 @@ export const ReportsScreen: React.FC = () => {
   const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
   const [partyId, setPartyId] = useState(db.parties[0]?.id ?? '');
 
-  const pubs = useMemo(
-    () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
-    [db.publications]
-  );
   const parties = useMemo(
     () => [...db.parties].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
     [db.parties]
+  );
+  const dailySupplyReport = useMemo(
+    () => computeEmployeeDailySupplyReport(selectedDate, db),
+    [selectedDate, db]
   );
   const stock = useMemo(
     () =>
@@ -130,20 +131,20 @@ export const ReportsScreen: React.FC = () => {
   const buildRowsForExport = (): Array<Array<string | number>> => {
     switch (reportId) {
       case 'daily_supply': {
-        const header = ['Party', ...pubs.map((p) => pubLabel(p)), 'Total'];
-        const body = parties.map((party) => {
-          const vals = pubs.map(
-            (pub) =>
-              db.supplies.find(
-                (s) => s.date === selectedDate && s.partyId === party.id && s.publicationId === pub.id
-              )?.quantity ?? 0
-          );
-          return [partyLabel(party), ...vals, vals.reduce((a, b) => a + b, 0)];
-        });
+        const header = ['Employee', 'Supplied', 'Sales', 'Return', 'Net'];
+        const body: Array<Array<string | number>> = dailySupplyReport.rows.map((r) => [
+          r.employee.name,
+          r.suppliedQty,
+          r.salesQty,
+          r.returnQty,
+          r.netQty,
+        ]);
         body.push([
           'Total',
-          ...pubs.map((pub) => stock.rows.find((r) => r.publication.id === pub.id)?.suppliedQty ?? 0),
-          stock.totalSuppliedQty,
+          dailySupplyReport.totalSuppliedQty,
+          dailySupplyReport.totalSalesQty,
+          dailySupplyReport.totalReturnQty,
+          dailySupplyReport.totalNetQty,
         ]);
         return [header, ...body];
       }
@@ -204,14 +205,21 @@ export const ReportsScreen: React.FC = () => {
         ];
       case 'publication_sales':
         return [
-          ['Newspaper', 'Received', 'Supplied', 'Returns', 'Net Sold', 'Gross Sales'],
+          [
+            'Newspaper',
+            'Received',
+            'Purchase Direct Sales',
+            'Purchase Direct (Rs)',
+            'Employee Supply Sheet Sales',
+            'Total Sold',
+          ],
           ...pubSalesRange.map((r) => [
             pubLabel(r.publication),
             r.receivedQty,
-            r.suppliedQty,
-            r.returnedQty,
-            r.netSoldQty,
-            r.grossSalesPaise / 100,
+            r.purchaseDirectSalesQty,
+            r.purchaseDirectSalesPaise / 100,
+            r.employeeSupplySalesQty,
+            r.totalSoldQty,
           ]),
         ];
       case 'cash_book': {
@@ -265,11 +273,13 @@ export const ReportsScreen: React.FC = () => {
       case 'profit_report':
         return [
           ['Metric', 'Amount (Rs)'],
-          ['Sales (net after commission)', profitSummary.salesPaise / 100],
+          ['Purchase Direct Sales', profitSummary.purchaseDirectSalesPaise / 100],
+          ['Customer Monthly Billed', profitSummary.customerMonthlyBilledPaise / 100],
+          ['Sales Revenue (excl. Employee Supply Sheet)', profitSummary.salesPaise / 100],
           ['Purchases (at buy rate)', -profitSummary.purchasesPaise / 100],
           ['Salaries', -profitSummary.salariesPaise / 100],
-          ['Expenses (Cash Book + Extra Expenses)', -profitSummary.expensesPaise / 100],
-          ['Extra Income', profitSummary.extraIncomePaise / 100],
+          ['Expenses (Cash Book + Cash Book Extras)', -profitSummary.expensesPaise / 100],
+          ['Extra Income (Cash Book)', profitSummary.extraIncomePaise / 100],
           ['Net Profit', profitSummary.profitPaise / 100],
         ];
     }
@@ -416,39 +426,56 @@ export const ReportsScreen: React.FC = () => {
 
         <div className="overflow-x-auto">
           {reportId === 'daily_supply' && (
-            <table className="w-full text-sm">
-              <thead className="bg-[var(--bg-app)] font-bold">
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
                 <tr>
-                  <th className="px-3 py-2.5 text-left">Party</th>
-                  {pubs.map((p) => (
-                    <th key={p.id} className="px-2 py-2.5 text-right">{pubLabel(p)}</th>
-                  ))}
-                  <th className="px-3 py-2.5 text-right">Total</th>
+                  <th className="px-4 py-2.5 text-left">Employee</th>
+                  <th className="px-3 py-2.5 text-right">Supplied</th>
+                  <th className="px-3 py-2.5 text-right">Sales</th>
+                  <th className="px-3 py-2.5 text-right">Return</th>
+                  <th className="px-4 py-2.5 text-right">Net</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
-                {parties.map((party) => {
-                  const vals = pubs.map(
-                    (pub) =>
-                      db.supplies.find(
-                        (s) => s.date === selectedDate && s.partyId === party.id && s.publicationId === pub.id
-                      )?.quantity ?? 0
-                  );
-                  return (
-                    <tr key={party.id}>
-                      <td className="px-3 py-2 font-semibold">{partyLabel(party)}</td>
-                      {vals.map((v, i) => (
-                        <td key={pubs[i].id} className="tabular-nums px-2 py-2 text-right">
-                          {v > 0 ? formatQty(v) : '·'}
-                        </td>
-                      ))}
-                      <td className="tabular-nums px-3 py-2 text-right font-bold">
-                        {formatQty(vals.reduce((a, b) => a + b, 0))}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {dailySupplyReport.rows.map((r) => (
+                  <tr key={r.employee.id}>
+                    <td className="px-4 py-2.5 font-semibold">
+                      {r.employee.name}
+                      {!r.employee.active && (
+                        <Badge tone="amber" className="ml-2">
+                          Inactive
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(r.suppliedQty)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right font-semibold text-[var(--accent-primary)]">
+                      {formatQty(r.salesQty)}
+                    </td>
+                    <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-due)]">
+                      {formatQty(r.returnQty)}
+                    </td>
+                    <td className="tabular-nums px-4 py-2.5 text-right font-bold">
+                      {formatQty(r.netQty)}
+                    </td>
+                  </tr>
+                ))}
+                {dailySupplyReport.rows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+                      No employee supply entries recorded on {formatDateIN(selectedDate)}.
+                    </td>
+                  </tr>
+                )}
               </tbody>
+              <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
+                <tr>
+                  <td className="px-4 py-2.5">Total</td>
+                  <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(dailySupplyReport.totalSuppliedQty)}</td>
+                  <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-primary)]">{formatQty(dailySupplyReport.totalSalesQty)}</td>
+                  <td className="tabular-nums px-3 py-2.5 text-right text-[var(--accent-due)]">{formatQty(dailySupplyReport.totalReturnQty)}</td>
+                  <td className="tabular-nums px-4 py-2.5 text-right">{formatQty(dailySupplyReport.totalNetQty)}</td>
+                </tr>
+              </tfoot>
             </table>
           )}
 
@@ -600,10 +627,10 @@ export const ReportsScreen: React.FC = () => {
                 <tr>
                   <th className="px-4 py-2.5 text-left">Newspaper</th>
                   <th className="px-3 py-2.5 text-right">Received</th>
-                  <th className="px-3 py-2.5 text-right">Supplied</th>
-                  <th className="px-3 py-2.5 text-right">Returns</th>
-                  <th className="px-3 py-2.5 text-right">Net Sold</th>
-                  <th className="px-4 py-2.5 text-right">Gross Sales</th>
+                  <th className="px-3 py-2.5 text-right">Purchase Direct Sales</th>
+                  <th className="px-3 py-2.5 text-right">Direct Sales (₹)</th>
+                  <th className="px-3 py-2.5 text-right">Employee Supply Sales</th>
+                  <th className="px-4 py-2.5 text-right">Total Sold</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
@@ -611,10 +638,14 @@ export const ReportsScreen: React.FC = () => {
                   <tr key={r.publication.id}>
                     <td className="px-4 py-2 font-semibold">{pubLabel(r.publication)}</td>
                     <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.receivedQty)}</td>
-                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.suppliedQty)}</td>
-                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.returnedQty)}</td>
-                    <td className="tabular-nums px-3 py-2 text-right font-semibold">{formatQty(r.netSoldQty)}</td>
-                    <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-primary)]">{formatINR(r.grossSalesPaise)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.purchaseDirectSalesQty)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">
+                      {formatINR(r.purchaseDirectSalesPaise)}
+                    </td>
+                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.employeeSupplySalesQty)}</td>
+                    <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-primary)]">
+                      {formatQty(r.totalSoldQty)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -795,8 +826,22 @@ export const ReportsScreen: React.FC = () => {
           {reportId === 'profit_report' && (
             <div className="p-5">
               <div className="mx-auto max-w-xl space-y-3 text-base">
-                <div className="flex justify-between">
-                  <span className="text-[var(--ink-secondary)]">Sales (net after commission)</span>
+                <div className="flex justify-between text-sm">
+                  <span className="text-[var(--ink-secondary)]">Purchase Direct Sales</span>
+                  <span className="tabular-nums font-semibold text-[var(--accent-in)]">
+                    +{formatINR(profitSummary.purchaseDirectSalesPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-[var(--ink-secondary)]">Customer Monthly Billed</span>
+                  <span className="tabular-nums font-semibold text-[var(--accent-in)]">
+                    +{formatINR(profitSummary.customerMonthlyBilledPaise)}
+                  </span>
+                </div>
+                <div className="flex justify-between border-t border-[var(--border-ledger)] pt-2">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    Sales Revenue <span className="text-xs font-normal text-[var(--ink-muted)]">(excl. Employee Supply Sheet)</span>
+                  </span>
                   <span className="tabular-nums font-bold text-[var(--accent-in)]">
                     +{formatINR(profitSummary.salesPaise)}
                   </span>
@@ -814,13 +859,13 @@ export const ReportsScreen: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--ink-secondary)]">Expenses (Cash Book + Extra Expenses)</span>
+                  <span className="text-[var(--ink-secondary)]">Expenses (Cash Book + Cash Book Extras)</span>
                   <span className="tabular-nums font-bold text-[var(--accent-due)]">
                     −{formatINR(profitSummary.expensesPaise)}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[var(--ink-secondary)]">Extra Income</span>
+                  <span className="text-[var(--ink-secondary)]">Extra Income (Cash Book)</span>
                   <span className="tabular-nums font-bold text-[var(--accent-in)]">
                     +{formatINR(profitSummary.extraIncomePaise)}
                   </span>
@@ -838,7 +883,7 @@ export const ReportsScreen: React.FC = () => {
                   </span>
                 </div>
                 <p className="pt-1 text-xs text-[var(--ink-muted)]">
-                  Formula: Sales − Purchases − Salaries − Expenses + Extra Income
+                  Formula: (Purchase Direct Sales + Customer Monthly Billed) − Purchases − Salaries − Expenses + Cash Book Extra Income
                 </p>
               </div>
             </div>

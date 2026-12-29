@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
   clampReturnQty,
+  computeAllMonthlyCustomerBills,
   computeCashBookOpeningForDate,
   computeCashBookSummary,
+  computeDashboardOverview,
   computeDashboardSummary,
+  computeEmployeeDailySupplyReport,
   computeEmployeeSupplySheet,
+  computeMonthlyCustomerBill,
   computePartyBalanceBeforeDate,
   computePartyBill,
   computePartyStatement,
   computeProfitSummary,
+  computePublicationSalesRange,
   computePurchaseRows,
   computeSalarySheet,
   computeStockSummary,
@@ -18,6 +23,13 @@ import {
   validateEmployeeSupplyRow,
   validatePurchaseTally,
 } from '../calculations';
+import {
+  OWNER_ONLY_SCREENS,
+  STAFF_ALLOWED_SCREENS,
+  canAccessScreen,
+  canDeleteCustomerRole,
+  canEditNewspapersOrRates,
+} from '../permissions';
 import { createUserRecord, normalizeRecoveryCode, verifySecretPBKDF2 } from '../auth';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
 import { createEmptyDatabase } from '../seed';
@@ -327,7 +339,7 @@ describe('Integer paise math and configurable rules', () => {
     expect(sheetDed[0].netPayablePaise).toBe(770000);
   });
 
-  it('computes Profit = Sales - Purchases - Salaries - Expenses + Extra Income', () => {
+  it('computes Profit = (Purchase Direct Sales + Customer Monthly Billed) - Purchases - Salaries - Expenses + Cash Book Extra Income (zero double-counting)', () => {
     const db = createEmptyDatabase();
     db.publications.push({
       id: 'pub-1',
@@ -347,6 +359,37 @@ describe('Integer paise math and configurable rules', () => {
       ratePaise: 1000, // ₹10 sell
       isConfirmed: true,
     });
+    db.employees.push({
+      id: 'e-1',
+      name: 'Sam',
+      phone: '',
+      role: 'delivery',
+      area: '',
+      salaryType: 'monthly',
+      salaryPaise: 10000, // ₹100 salary
+      joiningDate: '2026-12-01',
+      active: true,
+    });
+    // Employee Supply Sheet has 60 copies (₹600 display-only) — MUST NOT be added to profit revenue!
+    db.employeeSupplies.push({
+      id: 'es-1',
+      date: '2026-12-01',
+      employeeId: 'e-1',
+      publicationId: 'pub-1',
+      quantity: 60,
+      updatedAt: '',
+    });
+    // Purchase: Received 100 (cost ₹600), Supplied 60 (auto), Balance 10 -> Direct Sales 30 × ₹10 = ₹300
+    db.purchases.push({
+      id: 'pur-1',
+      date: '2026-12-01',
+      publicationId: 'pub-1',
+      quantity: 100,
+      suppliedOverride: null,
+      balanceOverride: 10,
+      updatedAt: '',
+    });
+    // Customer: 2 copies/day for Dec (31 days × 2 = 62 copies × ₹10 = ₹620) + bill-targeted extra ₹40 -> ₹660 billed
     db.parties.push({
       id: 'p-1',
       nameTa: 'Shop',
@@ -359,34 +402,8 @@ describe('Integer paise math and configurable rules', () => {
       publicationCommissionBps: {},
       openingBalancePaise: 0,
       openingBalanceDate: '2026-12-01',
-      defaultQty: {},
+      defaultQty: { 'pub-1': 2 },
       sortOrder: 1,
-      active: true,
-    });
-    db.purchases.push({
-      id: 'pur-1',
-      date: '2026-12-01',
-      publicationId: 'pub-1',
-      quantity: 100, // ₹600 purchase cost
-      updatedAt: '',
-    });
-    db.supplies.push({
-      id: 'sup-1',
-      date: '2026-12-01',
-      partyId: 'p-1',
-      publicationId: 'pub-1',
-      quantity: 90, // ₹900 sales
-      updatedAt: '',
-    });
-    db.employees.push({
-      id: 'e-1',
-      name: 'Sam',
-      phone: '',
-      role: 'delivery',
-      area: '',
-      salaryType: 'monthly',
-      salaryPaise: 10000, // ₹100 salary
-      joiningDate: '2026-12-01',
       active: true,
     });
     db.cashEntries.push({
@@ -398,25 +415,41 @@ describe('Integer paise math and configurable rules', () => {
       amountPaise: 5000, // ₹50 expense
       createdAt: '',
     });
-    db.extras.push({
-      id: 'ex-1',
-      name: 'Delivery Charge',
-      amountPaise: 4000, // ₹40 extra income
-      type: 'income',
-      target: 'bill',
-      frequency: 'one_time',
-      date: '2026-12-01',
-      active: true,
-    });
+    db.extras.push(
+      {
+        id: 'ex-bill',
+        name: 'Delivery Charge',
+        amountPaise: 4000, // ₹40 (already inside Customer Monthly Billed — MUST NOT be double-counted!)
+        type: 'income',
+        target: 'bill',
+        frequency: 'one_time',
+        date: '2026-12-01',
+        partyId: 'p-1',
+        active: true,
+      },
+      {
+        id: 'ex-cash',
+        name: 'Scrap Paper Sale',
+        amountPaise: 3000, // ₹30 cashbook extra income
+        type: 'income',
+        target: 'cashbook',
+        frequency: 'one_time',
+        date: '2026-12-10',
+        active: true,
+      }
+    );
 
     const profit = computeProfitSummary('2026-12-01', '2026-12-31', db);
-    // 900 - 600 - 100 - 50 + 40 = ₹190
-    expect(profit.salesPaise).toBe(90000);
-    expect(profit.purchasesPaise).toBe(60000);
-    expect(profit.salariesPaise).toBe(10000);
-    expect(profit.expensesPaise).toBe(5000);
-    expect(profit.extraIncomePaise).toBe(4000);
-    expect(profit.profitPaise).toBe(19000);
+    // Purchase Direct Sales ₹300 + Customer Monthly Billed ₹660 = ₹960 (excl. Employee Sheet ₹600!)
+    expect(profit.purchaseDirectSalesPaise).toBe(30000);
+    expect(profit.customerMonthlyBilledPaise).toBe(66000);
+    expect(profit.salesPaise).toBe(96000);
+    expect(profit.purchasesPaise).toBe(60000); // 100 × ₹6
+    expect(profit.salariesPaise).toBe(10000); // ₹100
+    expect(profit.expensesPaise).toBe(5000); // ₹50
+    expect(profit.extraIncomePaise).toBe(3000); // ₹30 (bill extra NOT double-counted)
+    // 960 - 600 - 100 - 50 + 30 = ₹240
+    expect(profit.profitPaise).toBe(24000);
   });
 
   it('round-trips Backup & Restore identically via JSON', () => {
@@ -1077,5 +1110,316 @@ describe('Phase 4: Employee Supply Sheet redesign', () => {
     expect(sheet.rows[0].isInvalid).toBe(true);
     expect(sheet.rows[0].validationError).toContain('cannot exceed Supplied');
     expect(sheet.rows[0].salesQty).toBe(0);
+  });
+});
+
+describe('Phase 6: Customers-only monthly billing, skip toggles & Dashboard overview', () => {
+  it('excludes employees from billing, handles mid-month rate changes, skips (day & paper), extras (day 29-31), commission, and payments', () => {
+    const db = createEmptyDatabase();
+    db.publications.push(
+      {
+        id: 'pub-a',
+        nameTa: 'Paper A',
+        nameEn: 'Paper A',
+        shortName: 'PA',
+        sortOrder: 1,
+        active: true,
+        rateConfirmed: true,
+      },
+      {
+        id: 'pub-b',
+        nameTa: 'Paper B',
+        nameEn: 'Paper B',
+        shortName: 'PB',
+        sortOrder: 2,
+        active: true,
+        rateConfirmed: true,
+      }
+    );
+    // Paper A: ₹8 from Jan 1-15, ₹10 from Jan 16-31
+    // Paper B: ₹5 all month
+    db.rateRules.push(
+      { id: 'r-a-1', publicationId: 'pub-a', effectiveFrom: '2026-01-01', weekday: null, purchaseRatePaise: 600, ratePaise: 800, isConfirmed: true },
+      { id: 'r-a-2', publicationId: 'pub-a', effectiveFrom: '2026-01-16', weekday: null, purchaseRatePaise: 700, ratePaise: 1000, isConfirmed: true },
+      { id: 'r-b-1', publicationId: 'pub-b', effectiveFrom: '2026-01-01', weekday: null, purchaseRatePaise: 400, ratePaise: 500, isConfirmed: true }
+    );
+    // Employee must NEVER appear in billing!
+    db.employees.push({
+      id: 'emp-1',
+      name: 'Ravi Supplier',
+      phone: '',
+      role: 'delivery',
+      area: 'North',
+      salaryType: 'monthly',
+      salaryPaise: 900000,
+      joiningDate: '2026-01-01',
+      active: true,
+    });
+    // Customer: Paper A × 1, Paper B × 2, 10% commission, opening ₹100 on 2026-01-01
+    db.parties.push({
+      id: 'cust-1',
+      nameTa: 'Karthik',
+      nameEn: 'Karthik',
+      phone: '',
+      area: 'Main',
+      assignedEmployeeId: 'emp-1',
+      isHome: false,
+      isIndividualHouse: true,
+      commissionBps: 1000, // 10%
+      publicationCommissionBps: {},
+      openingBalancePaise: 10000, // ₹100
+      openingBalanceDate: '2026-01-01',
+      defaultQty: { 'pub-a': 1, 'pub-b': 2 },
+      sortOrder: 1,
+      active: true,
+    });
+
+    // Skip modes:
+    // - Whole day skip on 2026-01-10 (skips Paper A × 1 @ ₹8 + Paper B × 2 @ ₹5 = ₹18)
+    // - Paper-only skip on 2026-01-20 for Paper A (skips Paper A × 1 @ ₹10 = ₹10)
+    db.skippedDeliveries.push(
+      { id: 'sk-1', date: '2026-01-10', partyId: 'cust-1', updatedAt: '' },
+      { id: 'sk-2', date: '2026-01-20', partyId: 'cust-1', publicationId: 'pub-a', updatedAt: '' }
+    );
+
+    // Extras: monthly day 31 fee (₹50) + one-time discount (-₹20)
+    db.extras.push(
+      { id: 'ex-m31', name: 'Service Fee', amountPaise: 5000, type: 'income', target: 'bill', frequency: 'monthly', date: '2026-01-31', partyId: 'cust-1', active: true },
+      { id: 'ex-disc', name: 'Promo Discount', amountPaise: 2000, type: 'expense', target: 'bill', frequency: 'one_time', date: '2026-01-25', partyId: 'cust-1', active: true }
+    );
+
+    // Payment in Jan: ₹200
+    db.payments.push({
+      id: 'pay-jan',
+      date: '2026-01-28',
+      partyId: 'cust-1',
+      amountPaise: 20000,
+      mode: 'upi',
+      createdAt: '',
+    });
+
+    const allBills = computeAllMonthlyCustomerBills('2026-01', db);
+    expect(allBills).toHaveLength(1);
+    expect(allBills[0].party.id).toBe('cust-1');
+    expect(allBills.some((b) => b.party.id === 'emp-1')).toBe(false);
+
+    const jan = allBills[0];
+    // Paper A: 14 days @ ₹8 (=112) + 15 days @ ₹10 (=150) = ₹262
+    // Paper B: 30 days × 2 = 60 copies @ ₹5 = ₹300
+    // Gross = ₹562 (56200), Commission 10% = ₹56.20 (5620)
+    // Extras = +₹50 - ₹20 = +₹30 (3000)
+    // Net Bill = 56200 - 5620 + 3000 = 53580 (₹535.80)
+    // Previous = 10000 (₹100), Paid = 20000 (₹200) -> Closing = 43580 (₹435.80)
+    expect(jan.lines).toHaveLength(3); // PA@8, PA@10, PB@5
+    expect(jan.totalBilledCopies).toBe(14 + 15 + 60);
+    expect(jan.totalSkippedCopies).toBe(1 + 2 + 1);
+    expect(jan.skippedDeductionPaise).toBe(800 + 1000 + 1000); // ₹28
+    expect(jan.grossPaise).toBe(56200);
+    expect(jan.commissionPaise).toBe(5620);
+    expect(jan.extrasTotalPaise).toBe(3000);
+    expect(jan.netBillPaise).toBe(53580);
+    expect(jan.previousBalancePaise).toBe(10000);
+    expect(jan.paidPaise).toBe(20000);
+    expect(jan.closingBalancePaise).toBe(43580);
+
+    // February carries Jan closing (₹435.80) forward AND fires day-31 monthly extra on Feb 28!
+    const feb = computeMonthlyCustomerBill(db.parties[0], '2026-02', db);
+    expect(feb.previousBalancePaise).toBe(43580);
+    expect(feb.extraLines.some((xl) => xl.date === '2026-02-28' && xl.extra.id === 'ex-m31')).toBe(true);
+    // Feb: 28 * (1*10 + 2*5) = ₹560 gross, -10% comm (₹56), +₹50 monthly fee = ₹554 net bill
+    expect(feb.netBillPaise).toBe(55400);
+    expect(feb.closingBalancePaise).toBe(43580 + 55400);
+  });
+
+  it('computes the exact 6 Dashboard cards without double-counting Employee Supply Sheet amounts', () => {
+    const db = createEmptyDatabase();
+    db.publications.push({
+      id: 'pub-a',
+      nameTa: 'Dinakaran',
+      nameEn: 'Dinakaran',
+      shortName: 'DK',
+      sortOrder: 1,
+      active: true,
+      rateConfirmed: true,
+    });
+    db.rateRules.push({
+      id: 'r-a',
+      publicationId: 'pub-a',
+      effectiveFrom: '2026-12-01',
+      weekday: null,
+      purchaseRatePaise: 600,
+      ratePaise: 800, // ₹8
+      isConfirmed: true,
+    });
+    db.employees.push({
+      id: 'emp-1',
+      name: 'Ravi',
+      phone: '',
+      role: 'delivery',
+      area: '',
+      salaryType: 'monthly',
+      salaryPaise: 500000,
+      joiningDate: '2026-12-01',
+      active: true,
+    });
+    // Employee Supply Sheet has 70 copies (₹560 display-only) — MUST NOT be double-counted!
+    db.employeeSupplies.push({
+      id: 'es-1',
+      date: '2026-12-01',
+      employeeId: 'emp-1',
+      publicationId: 'pub-a',
+      quantity: 70,
+      updatedAt: '',
+    });
+    // Purchase on 2026-12-01: Received 80, Supplied 70 (auto), Balance 5 -> Direct Sales = 5 × ₹8 = ₹40
+    db.purchases.push({
+      id: 'pur-1',
+      date: '2026-12-01',
+      publicationId: 'pub-a',
+      quantity: 80,
+      suppliedOverride: null,
+      balanceOverride: 5,
+      updatedAt: '',
+    });
+    // Customer: 1 copy/day for Dec (31 × ₹8 = ₹248), opening ₹50, payment ₹100
+    db.parties.push({
+      id: 'cust-1',
+      nameTa: 'Meena',
+      nameEn: 'Meena',
+      phone: '',
+      area: 'East',
+      isHome: false,
+      isIndividualHouse: true,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 5000,
+      openingBalanceDate: '2026-12-01',
+      defaultQty: { 'pub-a': 1 },
+      sortOrder: 1,
+      active: true,
+    });
+    db.payments.push({
+      id: 'pay-1',
+      date: '2026-12-10',
+      partyId: 'cust-1',
+      amountPaise: 10000,
+      mode: 'cash',
+      createdAt: '',
+    });
+
+    const ov = computeDashboardOverview('2026-12-01', db);
+    expect(ov.purchaseReceivedMonthQty).toBe(80);
+    expect(ov.purchaseReceivedDayQty).toBe(80);
+    expect(ov.purchaseDirectSalesPaise).toBe(4000); // ₹40 (NOT ₹560 from employee sheet!)
+    expect(ov.customerMonthlyBilledPaise).toBe(24800); // 31 × ₹8 = ₹248
+    expect(ov.totalRevenuePaise).toBe(28800); // ₹40 + ₹248 = ₹288
+    expect(ov.openingBalancePaise).toBe(5000); // ₹50
+    expect(ov.totalPaise).toBe(33800); // ₹50 + ₹288 = ₹338
+    expect(ov.currentCollectionPaise).toBe(10000); // ₹100
+    expect(ov.closingBalancePaise).toBe(23800); // ₹338 - ₹100 = ₹238
+  });
+});
+
+describe('Phase 7: Reports update, Stock/Masters removal & Staff permissions', () => {
+  it('computes daily_supply (Employee Daily Supply Sheet) and publication_sales with zero double-counting', () => {
+    const db = createEmptyDatabase();
+    db.publications.push({
+      id: 'pub-dk',
+      nameTa: 'Dinakaran',
+      nameEn: 'Dinakaran',
+      shortName: 'DK',
+      sortOrder: 1,
+      active: true,
+      rateConfirmed: true,
+    });
+    db.rateRules.push({
+      id: 'r-dk',
+      publicationId: 'pub-dk',
+      effectiveFrom: '2026-12-01',
+      weekday: null,
+      purchaseRatePaise: 600,
+      ratePaise: 800,
+      isConfirmed: true,
+    });
+    db.employees.push(
+      { id: 'emp-1', name: 'Arun', phone: '', role: 'delivery', area: '', salaryType: 'monthly', salaryPaise: 900000, joiningDate: '2026-12-01', active: true },
+      { id: 'emp-2', name: 'Bala', phone: '', role: 'delivery', area: '', salaryType: 'monthly', salaryPaise: 900000, joiningDate: '2026-12-01', active: true }
+    );
+    // Customer must NEVER appear in Employee Daily Supply Sheet report
+    db.parties.push({
+      id: 'cust-1',
+      nameTa: 'Shop',
+      nameEn: 'Shop',
+      phone: '',
+      area: '',
+      isHome: false,
+      isIndividualHouse: false,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-12-01',
+      defaultQty: {},
+      sortOrder: 1,
+      active: true,
+    });
+    db.employeeSupplies.push(
+      { id: 'es1', date: '2026-12-01', employeeId: 'emp-1', publicationId: 'pub-dk', quantity: 40, updatedAt: '' },
+      { id: 'es2', date: '2026-12-01', employeeId: 'emp-2', publicationId: 'pub-dk', quantity: 30, updatedAt: '' }
+    );
+    db.employeeReturns.push(
+      { id: 'er1', date: '2026-12-01', employeeId: 'emp-1', publicationId: 'pub-dk', quantity: 5, updatedAt: '' }
+    );
+    // Purchase: Received 80, Supplied 70 (auto), Balance 5 -> Purchase Direct Sales = 5 (₹40)
+    db.purchases.push({
+      id: 'pur-1',
+      date: '2026-12-01',
+      publicationId: 'pub-dk',
+      quantity: 80,
+      suppliedOverride: null,
+      balanceOverride: 5,
+      updatedAt: '',
+    });
+
+    const daily = computeEmployeeDailySupplyReport('2026-12-01', db);
+    expect(daily.rows.map((r) => r.employee.id)).toEqual(['emp-1', 'emp-2']);
+    expect(daily.totalSuppliedQty).toBe(70);
+    expect(daily.totalReturnQty).toBe(5);
+    expect(daily.totalSalesQty).toBe(65);
+    expect(daily.totalNetQty).toBe(65);
+
+    const pubSales = computePublicationSalesRange('2026-12-01', '2026-12-31', db);
+    expect(pubSales).toHaveLength(1);
+    expect(pubSales[0].receivedQty).toBe(80);
+    expect(pubSales[0].purchaseDirectSalesQty).toBe(5);
+    expect(pubSales[0].purchaseDirectSalesPaise).toBe(4000); // ₹40
+    expect(pubSales[0].employeeSupplySalesQty).toBe(65);
+    expect(pubSales[0].totalSoldQty).toBe(70); // 5 direct + 65 employee net = 70 (zero double-counting!)
+  });
+
+  it('enforces final Staff permission matrix and removes stock & masters from active screens', () => {
+    const activeScreens = [...STAFF_ALLOWED_SCREENS, ...OWNER_ONLY_SCREENS];
+    expect(activeScreens).not.toContain('stock');
+    expect(activeScreens).not.toContain('masters');
+
+    // Allowed for Staff
+    for (const s of ['dashboard', 'purchase', 'supply', 'customers', 'bills', 'cashbook'] as const) {
+      expect(canAccessScreen('staff', s)).toBe(true);
+      expect(canAccessScreen('owner', s)).toBe(true);
+    }
+
+    // Blocked for Staff
+    for (const s of ['employees', 'reports', 'setup', 'backup'] as const) {
+      expect(canAccessScreen('staff', s)).toBe(false);
+      expect(canAccessScreen('owner', s)).toBe(true);
+    }
+
+    // Unauthenticated blocked everywhere
+    expect(canAccessScreen(undefined, 'dashboard')).toBe(false);
+
+    // Owner-only action guards
+    expect(canEditNewspapersOrRates('staff')).toBe(false);
+    expect(canEditNewspapersOrRates('owner')).toBe(true);
+    expect(canDeleteCustomerRole('staff')).toBe(false);
+    expect(canDeleteCustomerRole('owner')).toBe(true);
   });
 });

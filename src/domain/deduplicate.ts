@@ -61,7 +61,7 @@ function pubNaturalKey(p: Publication): string {
 }
 
 function partyNaturalKey(p: Party): string {
-  return `${norm(p.nameTa)}|${norm(p.nameEn)}|${p.isHome ? '1' : '0'}`;
+  return `${norm(p.nameTa)}|${norm(p.nameEn)}|${norm(p.area)}|${p.isHome ? '1' : '0'}`;
 }
 
 function headNaturalKey(h: CashBookHead): string {

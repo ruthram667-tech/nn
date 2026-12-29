@@ -20,13 +20,12 @@ export type ScreenId =
   | 'dashboard'
   | 'purchase'
   | 'supply'
-  | 'stock'
   | 'bills'
   | 'cashbook'
   | 'employees'
+  | 'customers'
   | 'reports'
   | 'setup'
-  | 'masters'
   | 'backup';
 
 export type ReportId =
@@ -220,7 +219,7 @@ export interface CashBookEntry {
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
-  screen: ScreenId | 'auth' | 'system';
+  screen: ScreenId | 'auth' | 'system' | 'stock' | 'masters';
   action: 'create' | 'update' | 'delete' | 'unlock' | 'backup' | 'restore' | 'settings' | 'login' | 'logout';
   entityType: string;
   entityId: string;
@@ -336,6 +335,62 @@ export interface DashboardSummary {
   currentCollectionPaise: Paise;
   totalPaise: Paise;
   closingBalancePaise: Paise;
+}
+
+export interface DashboardOverview {
+  date: string;
+  monthISO: string;
+  purchaseReceivedMonthQty: number;
+  purchaseReceivedDayQty: number;
+  purchaseDirectSalesPaise: Paise;
+  customerMonthlyBilledPaise: Paise;
+  totalRevenuePaise: Paise;
+  openingBalancePaise: Paise;
+  currentCollectionPaise: Paise;
+  totalPaise: Paise;
+  closingBalancePaise: Paise;
+  billableCustomerCount: number;
+}
+
+export interface MonthlyCustomerBillLine {
+  publication: Publication;
+  ratePaise: Paise;
+  dailyQty: number;
+  billedDays: number;
+  billedCopies: number;
+  skippedCopies: number;
+  commissionBps: BasisPoints;
+  grossPaise: Paise;
+  commissionPaise: Paise;
+  netPaise: Paise;
+}
+
+export interface MonthlyCustomerBillExtraLine {
+  date: string;
+  extra: ExtraItem;
+  amountPaise: Paise;
+}
+
+export interface MonthlyCustomerBill {
+  party: Party;
+  monthISO: string;
+  daysInMonth: number;
+  lines: MonthlyCustomerBillLine[];
+  extraLines: MonthlyCustomerBillExtraLine[];
+  extrasTotalPaise: Paise;
+  totalBilledCopies: number;
+  totalSkippedCopies: number;
+  skippedDeductionPaise: Paise;
+  grossPaise: Paise;
+  commissionPaise: Paise;
+  netBillPaise: Paise;
+  previousBalancePaise: Paise;
+  totalDuePaise: Paise;
+  paidPaise: Paise;
+  closingBalancePaise: Paise;
+  payments: PaymentEntry[];
+  skippedDatesAll: string[];
+  skippedPaperKeys: string[]; // `${date}|${publicationId}`
 }
 
 export interface PurchaseRow {
@@ -469,6 +524,8 @@ export interface SalarySheetRow {
 export interface ProfitSummary {
   fromDate: string;
   toDate: string;
+  purchaseDirectSalesPaise: Paise;
+  customerMonthlyBilledPaise: Paise;
   salesPaise: Paise;
   purchasesPaise: Paise;
   salariesPaise: Paise;

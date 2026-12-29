@@ -5,13 +5,15 @@ import {
   BookOpen,
   Check,
   IndianRupee,
+  Pencil,
   Plus,
+  Power,
   Sparkles,
   Trash2,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { formatINR, rupeesToPaise } from '../domain/money';
+import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type {
   EmployeeRole,
   ExtraFrequency,
@@ -78,15 +80,18 @@ export const SetupWizardScreen: React.FC = () => {
   const today = getTodayISO();
 
   // Step 1: Newspaper
+  const [editingPubId, setEditingPubId] = useState<string | null>(null);
   const [pubName, setPubName] = useState('');
   const [pubShort, setPubShort] = useState('');
 
   // Step 2: Rate
+  const [editingRateId, setEditingRateId] = useState<string | null>(null);
   const [ratePubId, setRatePubId] = useState('');
   const [buyRate, setBuyRate] = useState('');
   const [sellRate, setSellRate] = useState('');
   const [rateDate, setRateDate] = useState(today);
   const [rateWeekday, setRateWeekday] = useState('all');
+  const [rateLabel, setRateLabel] = useState('');
 
   // Step 3: Employee
   const [empName, setEmpName] = useState('');
@@ -115,21 +120,23 @@ export const SetupWizardScreen: React.FC = () => {
 
   const selectedRatePub = ratePubId || db.publications[0]?.id || '';
 
-  const addNewspaper = (name: string, short?: string) => {
+  const saveNewspaper = (name: string, short?: string) => {
     const clean = name.trim();
     if (!clean) return;
+    const existing = editingPubId ? db.publications.find((p) => p.id === editingPubId) : undefined;
     upsertPublication({
-      id: `pub-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      id: existing?.id ?? `pub-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       nameTa: clean,
       nameEn: clean,
-      shortName: (short ?? clean.slice(0, 4)).toUpperCase(),
-      sortOrder: db.publications.length + 1,
-      active: true,
+      shortName: (short ?? existing?.shortName ?? clean.slice(0, 4)).toUpperCase(),
+      sortOrder: existing?.sortOrder ?? db.publications.length + 1,
+      active: existing?.active ?? true,
       rateConfirmed: true,
     });
+    setEditingPubId(null);
     setPubName('');
     setPubShort('');
-    notify(`Added "${clean}"`, 'success');
+    notify(existing ? `Updated "${clean}"` : `Added "${clean}"`, 'success');
   };
 
   return (
@@ -187,7 +194,7 @@ export const SetupWizardScreen: React.FC = () => {
               className="grid gap-3 sm:grid-cols-12"
               onSubmit={(e) => {
                 e.preventDefault();
-                addNewspaper(pubName, pubShort || undefined);
+                saveNewspaper(pubName, pubShort || undefined);
               }}
             >
               <input
@@ -204,10 +211,26 @@ export const SetupWizardScreen: React.FC = () => {
                 placeholder="Short code"
                 className="rounded-lg border border-[var(--border-strong)] bg-white px-3.5 py-2 text-base sm:col-span-3"
               />
-              <Button type="submit" variant="primary" className="sm:col-span-3">
-                <Plus className="h-4 w-4" />
-                Add
-              </Button>
+              <div className="flex gap-1.5 sm:col-span-3">
+                <Button type="submit" variant="primary" className="flex-1">
+                  <Plus className="h-4 w-4" />
+                  {editingPubId ? 'Save' : 'Add'}
+                </Button>
+                {editingPubId && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setEditingPubId(null);
+                      setPubName('');
+                      setPubShort('');
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+              </div>
             </form>
 
             <div>
@@ -224,7 +247,10 @@ export const SetupWizardScreen: React.FC = () => {
                   <button
                     key={sug.name}
                     type="button"
-                    onClick={() => addNewspaper(sug.name, sug.short)}
+                    onClick={() => {
+                      setEditingPubId(null);
+                      saveNewspaper(sug.name, sug.short);
+                    }}
                     className="cursor-pointer rounded-full border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1 text-sm font-medium text-[var(--ink-primary)] hover:border-[var(--accent-primary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
                   >
                     + {sug.name}
@@ -235,23 +261,66 @@ export const SetupWizardScreen: React.FC = () => {
 
             {db.publications.length > 0 && (
               <div className="divide-y divide-[var(--border-ledger)] rounded-xl border border-[var(--border-ledger)]">
-                {db.publications.map((pub) => (
-                  <div key={pub.id} className="flex items-center justify-between px-4 py-2.5">
-                    <div>
-                      <span className="font-semibold">{pubLabel(pub)}</span>
-                      <span className="ml-2 text-xs text-[var(--ink-muted)]">({pub.shortName})</span>
+                {[...db.publications]
+                  .sort((a, b) => a.sortOrder - b.sortOrder)
+                  .map((pub) => (
+                    <div key={pub.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{pubLabel(pub)}</span>
+                        <span className="text-xs text-[var(--ink-muted)]">({pub.shortName})</span>
+                        <Badge tone={pub.active ? 'in' : 'neutral'}>
+                          {pub.active ? 'Active' : 'Inactive'}
+                        </Badge>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Edit newspaper"
+                          aria-label={`Edit ${pubLabel(pub)}`}
+                          onClick={() => {
+                            setEditingPubId(pub.id);
+                            setPubName(pubLabel(pub));
+                            setPubShort(pub.shortName);
+                          }}
+                        >
+                          <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title={pub.active ? 'Deactivate' : 'Reactivate'}
+                          aria-label={pub.active ? `Deactivate ${pubLabel(pub)}` : `Reactivate ${pubLabel(pub)}`}
+                          onClick={() => {
+                            upsertPublication({ ...pub, active: !pub.active });
+                            notify(
+                              `${pubLabel(pub)} ${pub.active ? 'deactivated' : 'reactivated'}`,
+                              pub.active ? 'info' : 'success'
+                            );
+                          }}
+                        >
+                          <Power
+                            className={`h-4 w-4 ${
+                              pub.active ? 'text-[var(--accent-amber)]' : 'text-[var(--accent-in)]'
+                            }`}
+                          />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title="Delete newspaper"
+                          aria-label={`Delete ${pubLabel(pub)}`}
+                          onClick={() => {
+                            if (window.confirm(`Remove "${pubLabel(pub)}" and its related entries?`)) {
+                              deletePublication(pub.id);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                        </Button>
+                      </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        if (window.confirm(`Remove "${pubLabel(pub)}"?`)) deletePublication(pub.id);
-                      }}
-                    >
-                      <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
-                    </Button>
-                  </div>
-                ))}
+                  ))}
               </div>
             )}
           </div>
@@ -279,7 +348,7 @@ export const SetupWizardScreen: React.FC = () => {
                     e.preventDefault();
                     if (!selectedRatePub) return;
                     upsertRateRule({
-                      id: `rate-${Date.now()}`,
+                      id: editingRateId ?? `rate-${Date.now()}`,
                       publicationId: selectedRatePub,
                       effectiveFrom: rateDate,
                       weekday:
@@ -287,10 +356,13 @@ export const SetupWizardScreen: React.FC = () => {
                       purchaseRatePaise: rupeesToPaise(buyRate),
                       ratePaise: rupeesToPaise(sellRate),
                       isConfirmed: true,
+                      label: rateLabel.trim() || undefined,
                     });
+                    setEditingRateId(null);
                     setBuyRate('');
                     setSellRate('');
-                    notify('Rate saved', 'success');
+                    setRateLabel('');
+                    notify(editingRateId ? 'Rate updated' : 'Rate saved', 'success');
                   }}
                 >
                   <select
@@ -328,7 +400,7 @@ export const SetupWizardScreen: React.FC = () => {
                     type="date"
                     value={rateDate}
                     onChange={(e) => setRateDate(e.target.value)}
-                    className="rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-sm sm:col-span-2"
+                    className="rounded-lg border border-[var(--border-strong)] bg-white px-2 py-2 text-sm sm:col-span-3"
                   />
                   <select
                     value={rateWeekday}
@@ -342,9 +414,33 @@ export const SetupWizardScreen: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                  <Button type="submit" variant="primary" className="sm:col-span-1">
-                    Save
-                  </Button>
+                  <input
+                    type="text"
+                    value={rateLabel}
+                    onChange={(e) => setRateLabel(e.target.value)}
+                    placeholder="Optional label (e.g. Sunday Supplement)"
+                    className="rounded-lg border border-[var(--border-strong)] bg-white px-3 py-2 text-sm sm:col-span-8"
+                  />
+                  <div className="flex gap-1.5 sm:col-span-4">
+                    <Button type="submit" variant="primary" className="flex-1">
+                      {editingRateId ? 'Update Rate' : 'Save Rate'}
+                    </Button>
+                    {editingRateId && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setEditingRateId(null);
+                          setBuyRate('');
+                          setSellRate('');
+                          setRateLabel('');
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
                 </form>
 
                 {db.rateRules.length > 0 && (
@@ -358,8 +454,13 @@ export const SetupWizardScreen: React.FC = () => {
                             <span className="ml-2 text-xs text-[var(--ink-muted)]">
                               from {r.effectiveFrom} ({r.weekday === null ? 'All Days' : weekdayLabel(r.weekday)})
                             </span>
+                            {r.label && (
+                              <Badge tone="neutral" className="ml-2">
+                                {r.label}
+                              </Badge>
+                            )}
                           </div>
-                          <div className="flex items-center gap-3">
+                          <div className="flex items-center gap-2">
                             <span className="tabular-nums text-xs text-[var(--ink-secondary)]">
                               Buy: <strong>{formatINR(r.purchaseRatePaise)}</strong>
                             </span>
@@ -369,6 +470,25 @@ export const SetupWizardScreen: React.FC = () => {
                             <Button
                               size="sm"
                               variant="ghost"
+                              title="Edit rate"
+                              aria-label="Edit rate"
+                              onClick={() => {
+                                setEditingRateId(r.id);
+                                setRatePubId(r.publicationId);
+                                setRateDate(r.effectiveFrom);
+                                setRateWeekday(r.weekday === null ? 'all' : String(r.weekday));
+                                setBuyRate(paiseToRupeesInput(r.purchaseRatePaise));
+                                setSellRate(paiseToRupeesInput(r.ratePaise));
+                                setRateLabel(r.label ?? '');
+                              }}
+                            >
+                              <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Delete rate"
+                              aria-label="Delete rate"
                               onClick={() => {
                                 if (window.confirm('Delete this rate?')) deleteRateRule(r.id);
                               }}

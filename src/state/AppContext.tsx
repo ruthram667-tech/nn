@@ -33,18 +33,14 @@ import {
   validateEmployeeSupplyRow,
   validatePurchaseTally,
 } from '../domain/calculations';
+import { canDeleteCustomer } from '../domain/customerImport';
+import { OWNER_ONLY_SCREENS, canAccessScreen } from '../domain/permissions';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
 import { localLedgerRepository } from '../db/repository';
 import { clearAllStorage, getTodayISO } from '../db/storage';
 import { downloadJsonBackup } from '../utils/export';
 
-export const OWNER_ONLY_SCREENS: ReadonlySet<ScreenId> = new Set([
-  'employees',
-  'reports',
-  'setup',
-  'masters',
-  'backup',
-]);
+export { OWNER_ONLY_SCREENS };
 
 const SESSION_USER_KEY = 'tn_news_agency_session_user_v3';
 
@@ -178,7 +174,15 @@ interface AppContextValue {
   upsertRateRule: (rule: RateRule) => void;
   deleteRateRule: (ruleId: string) => void;
   upsertParty: (party: Party) => void;
-  deleteParty: (partyId: string) => void;
+  batchImportCustomers: (parties: Party[], sourceLabel: string) => number;
+  deleteParty: (partyId: string) => { ok: boolean; error?: string };
+  toggleCustomerDaySkip: (date: string, partyId: string, note?: string) => void;
+  toggleCustomerPaperSkip: (
+    date: string,
+    partyId: string,
+    publicationId: string,
+    note?: string
+  ) => { ok: boolean; error?: string };
   // Settings & Backup
   updateSettings: (patch: Partial<AgencySettings>, summary?: string) => void;
   createManualBackup: (downloadFile?: boolean) => Promise<void>;
@@ -277,7 +281,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setActiveScreen = useCallback(
     (screen: ScreenId) => {
-      if (currentUser?.role === 'staff' && OWNER_ONLY_SCREENS.has(screen)) {
+      if (!canAccessScreen(currentUser?.role, screen)) {
         return;
       }
       setActiveScreenRaw(screen);
@@ -2149,7 +2153,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? prev.publications.map((p) => (p.id === match.id ? nextPub : p))
             : [...prev.publications, nextPub],
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'setup',
             action: match ? 'update' : 'create',
             entityType: 'publication',
             entityId: nextPub.id,
@@ -2182,7 +2186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           supplies: prev.supplies.filter((x) => x.publicationId !== pubId),
           returns: prev.returns.filter((x) => x.publicationId !== pubId),
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'setup',
             action: 'delete',
             entityType: 'publication',
             entityId: pubId,
@@ -2260,7 +2264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           publications: updatedPubs,
           rateRules: [...retained, nextRule],
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'setup',
             action: match ? 'update' : 'create',
             entityType: 'rate_rule',
             entityId: nextRule.id,
@@ -2285,7 +2289,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           updatedAt: new Date().toISOString(),
           rateRules: prev.rateRules.filter((r) => r.id !== ruleId),
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'setup',
             action: 'delete',
             entityType: 'rate_rule',
             entityId: ruleId,
@@ -2310,11 +2314,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const upsertParty = useCallback(
     (party: Party) => {
       setDb((prev) => {
-        const normKey = `${party.nameTa.trim().toLowerCase()}|${party.nameEn.trim().toLowerCase()}|${party.isHome ? '1' : '0'}`;
+        const normKey = `${party.nameTa.trim().toLowerCase()}|${party.nameEn.trim().toLowerCase()}|${party.area.trim().toLowerCase()}|${party.isHome ? '1' : '0'}`;
         const match = prev.parties.find(
           (p) =>
             p.id === party.id ||
-            `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}|${p.isHome ? '1' : '0'}` === normKey
+            `${p.nameTa.trim().toLowerCase()}|${p.nameEn.trim().toLowerCase()}|${p.area.trim().toLowerCase()}|${p.isHome ? '1' : '0'}` === normKey
         );
         const nextParty = match ? { ...party, id: match.id } : party;
         return {
@@ -2328,12 +2332,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             party.nameTa
           ),
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'customers',
             action: match ? 'update' : 'create',
             entityType: 'party',
             entityId: nextParty.id,
             actor: currentUser?.username,
-            summary: `${match ? 'Updated' : 'Added'} party: ${party.nameEn}`,
+            summary: `${match ? 'Updated' : 'Added'} customer: ${party.nameEn}`,
           }),
         };
       });
@@ -2341,50 +2345,169 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser?.username]
   );
 
+  const batchImportCustomers = useCallback(
+    (parties: Party[], sourceLabel: string): number => {
+      if (parties.length === 0) return 0;
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const historySet = new Set(prev.partyNameHistory.map((n) => n.trim().toLowerCase()));
+        const nextHistory = [...prev.partyNameHistory];
+        for (const p of parties) {
+          const clean = p.nameEn.trim();
+          const lower = clean.toLowerCase();
+          if (clean && !historySet.has(lower)) {
+            historySet.add(lower);
+            nextHistory.push(clean);
+          }
+        }
+        return {
+          ...prev,
+          updatedAt: now,
+          parties: [...prev.parties, ...parties],
+          partyNameHistory: nextHistory,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'customers',
+            action: 'create',
+            entityType: 'customer_import',
+            entityId: sourceLabel,
+            actor: currentUser?.username,
+            summary: `Imported ${parties.length} customer(s) from ${sourceLabel}.`,
+          }),
+        };
+      });
+      return parties.length;
+    },
+    [currentUser?.username]
+  );
+
   const deleteParty = useCallback(
-    (partyId: string) => {
+    (partyId: string): { ok: boolean; error?: string } => {
       const target = db.parties.find((p) => p.id === partyId);
-      if (!target) return;
-      const removedSupplies = db.supplies.filter((x) => x.partyId === partyId);
-      const removedReturns = db.returns.filter((x) => x.partyId === partyId);
-      const removedPayments = db.payments.filter((x) => x.partyId === partyId);
+      if (!target) return { ok: false, error: 'Customer not found.' };
+
+      const guard = canDeleteCustomer(currentUser?.role, partyId, db);
+      if (!guard.ok) {
+        notify(guard.error ?? 'Cannot delete this customer.', 'warning');
+        return guard;
+      }
+
       mutateWithScopedUndo(
-        `Deleted party "${target.nameEn}"`,
+        `Deleted customer "${target.nameEn}"`,
         (prev) => ({
           ...prev,
           updatedAt: new Date().toISOString(),
           parties: prev.parties.filter((p) => p.id !== partyId),
-          supplies: prev.supplies.filter((x) => x.partyId !== partyId),
-          returns: prev.returns.filter((x) => x.partyId !== partyId),
-          payments: prev.payments.filter((x) => x.partyId !== partyId),
           auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'masters',
+            screen: 'customers',
             action: 'delete',
             entityType: 'party',
             entityId: partyId,
             actor: currentUser?.username,
-            summary: `Deleted party: ${target.nameEn}`,
+            summary: `Deleted customer: ${target.nameEn}`,
           }),
         }),
         (prev) => ({
           ...prev,
           parties: mergeMissingById(prev.parties, [target]),
-          supplies: mergeMissingByKey(
-            prev.supplies,
-            removedSupplies,
-            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
-          ),
-          returns: mergeMissingByKey(
-            prev.returns,
-            removedReturns,
-            (x) => `${x.date}|${x.partyId}|${x.publicationId}`
-          ),
-          payments: mergeMissingById(prev.payments, removedPayments),
         }),
         'warning'
       );
+      return { ok: true };
     },
-    [currentUser?.username, db.parties, db.payments, db.returns, db.supplies, mutateWithScopedUndo]
+    [currentUser?.role, currentUser?.username, db, mutateWithScopedUndo, notify]
+  );
+
+  const toggleCustomerDaySkip = useCallback(
+    (date: string, partyId: string, note?: string) => {
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const hasWholeSkip = prev.skippedDeliveries.some(
+          (s) => s.date === date && s.partyId === partyId && !s.publicationId
+        );
+        const partyName = prev.parties.find((p) => p.id === partyId)?.nameEn ?? partyId;
+        const retained = prev.skippedDeliveries.filter(
+          (s) => !(s.date === date && s.partyId === partyId)
+        );
+        const nextSkipped = hasWholeSkip
+          ? retained
+          : [
+              ...retained,
+              { id: makeId('skip'), date, partyId, note, updatedAt: now },
+            ];
+        return {
+          ...prev,
+          updatedAt: now,
+          skippedDeliveries: nextSkipped,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: hasWholeSkip ? 'delete' : 'create',
+            entityType: 'skipped_delivery',
+            entityId: `${date}:${partyId}`,
+            actor: currentUser?.username,
+            summary: `${hasWholeSkip ? 'Resumed' : 'Skipped'} all papers for ${partyName} on ${date}.`,
+          }),
+        };
+      });
+    },
+    [currentUser?.username]
+  );
+
+  const toggleCustomerPaperSkip = useCallback(
+    (
+      date: string,
+      partyId: string,
+      publicationId: string,
+      note?: string
+    ): { ok: boolean; error?: string } => {
+      const wholeDaySkipped = db.skippedDeliveries.some(
+        (s) => s.date === date && s.partyId === partyId && !s.publicationId
+      );
+      if (wholeDaySkipped) {
+        return {
+          ok: false,
+          error: 'Whole day is skipped. Unskip the day first to toggle individual papers.',
+        };
+      }
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        if (
+          prev.skippedDeliveries.some(
+            (s) => s.date === date && s.partyId === partyId && !s.publicationId
+          )
+        ) {
+          return prev;
+        }
+        const existing = prev.skippedDeliveries.find(
+          (s) => s.date === date && s.partyId === partyId && s.publicationId === publicationId
+        );
+        const partyName = prev.parties.find((p) => p.id === partyId)?.nameEn ?? partyId;
+        const pubName = prev.publications.find((p) => p.id === publicationId)?.nameEn ?? publicationId;
+        const retained = prev.skippedDeliveries.filter(
+          (s) => !(s.date === date && s.partyId === partyId && s.publicationId === publicationId)
+        );
+        const nextSkipped = existing
+          ? retained
+          : [
+              ...retained,
+              { id: makeId('skip'), date, partyId, publicationId, note, updatedAt: now },
+            ];
+        return {
+          ...prev,
+          updatedAt: now,
+          skippedDeliveries: nextSkipped,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: existing ? 'delete' : 'create',
+            entityType: 'skipped_delivery',
+            entityId: `${date}:${partyId}:${publicationId}`,
+            actor: currentUser?.username,
+            summary: `${existing ? 'Resumed' : 'Skipped'} ${pubName} for ${partyName} on ${date}.`,
+          }),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser?.username, db.skippedDeliveries]
   );
 
   // ---------------- SETTINGS & BACKUP (OWNER) ----------------
@@ -2718,7 +2841,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     upsertRateRule,
     deleteRateRule,
     upsertParty,
+    batchImportCustomers,
     deleteParty,
+    toggleCustomerDaySkip,
+    toggleCustomerPaperSkip,
     updateSettings,
     createManualBackup,
     restoreFromDatabase,

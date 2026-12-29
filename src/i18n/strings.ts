@@ -66,13 +66,12 @@ export const STRINGS = {
     dashboard: 'Dashboard',
     purchase: 'Purchase',
     supply: 'Supply Sheet',
-    stock: 'Stock',
     bills: 'Supply Bill',
     cashbook: 'Cash Book',
     employees: 'Employees',
+    customers: 'Customers',
     reports: 'Reports',
     setup: 'Setup',
-    masters: 'Masters',
     backup: 'Backup',
   },
 
@@ -113,17 +112,6 @@ export const STRINGS = {
     salesAmountRow: 'Sales Amount',
     clearDay: 'Clear Day',
     keyboardHint: 'Arrow keys move • Enter moves down • Sales Amount is display-only',
-  },
-
-  stock: {
-    title: 'Stock',
-    subtitle: 'Balance = Received − Supplied + Returns  •  Value = Balance × Rate',
-    received: 'Received',
-    supplied: 'Supplied',
-    returns: 'Returns',
-    balance: 'Balance',
-    salesVal: 'Sales Value',
-    mismatchAlert: 'Warning: Supplied copies exceed received copies for one or more newspapers.',
   },
 
   bills: {
@@ -168,7 +156,7 @@ export const STRINGS = {
 
   reports: {
     title: 'Reports',
-    daily_supply: 'Daily Supply Sheet',
+    daily_supply: 'Employee Daily Supply Sheet',
     purchase_vs_supply: 'Purchase vs Supply',
     party_statement: 'Party Statement',
     monthly_bill: 'Monthly Bill',
@@ -180,13 +168,6 @@ export const STRINGS = {
     salary_sheet: 'Salary Sheet',
     extras_summary: 'Extras Summary',
     profit_report: 'Profit Report',
-  },
-
-  masters: {
-    title: 'Masters',
-    publicationsTab: 'Newspapers',
-    ratesTab: 'Rates',
-    partiesTab: 'Parties',
   },
 
   backup: {

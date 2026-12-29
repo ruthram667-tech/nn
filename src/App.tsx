@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
-  BookOpen,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -12,10 +11,10 @@ import {
   Home,
   LogOut,
   MoreHorizontal,
-  Package,
   PackagePlus,
   Receipt,
   Sparkles,
+  UserRound,
   Users,
   Wallet,
   WifiOff,
@@ -33,12 +32,11 @@ import { SetupWizardScreen } from './screens/SetupWizardScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { PurchaseScreen } from './screens/PurchaseScreen';
 import { SupplySheetScreen } from './screens/SupplySheetScreen';
-import { StockScreen } from './screens/StockScreen';
 import { PartyBillsScreen } from './screens/PartyBillsScreen';
 import { CashBookScreen } from './screens/CashBookScreen';
 import { EmployeesScreen } from './screens/EmployeesScreen';
+import { CustomersScreen } from './screens/CustomersScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
-import { MastersScreen } from './screens/MastersScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
 interface NavGroup {
@@ -57,7 +55,6 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'purchase', label: 'Purchase', icon: PackagePlus },
       { id: 'supply', label: 'Supply Sheet', icon: ClipboardList },
-      { id: 'stock', label: 'Stock', icon: Package },
     ],
   },
   {
@@ -74,6 +71,10 @@ const NAV_GROUPS: NavGroup[] = [
     items: [{ id: 'employees', label: 'Employees', icon: Users, ownerOnly: true }],
   },
   {
+    label: 'Customers',
+    items: [{ id: 'customers', label: 'Customers', icon: UserRound }],
+  },
+  {
     label: 'Reports',
     ownerOnly: true,
     items: [{ id: 'reports', label: 'Reports', icon: BarChart3, ownerOnly: true }],
@@ -83,7 +84,6 @@ const NAV_GROUPS: NavGroup[] = [
     ownerOnly: true,
     items: [
       { id: 'setup', label: 'Setup Wizard', icon: Sparkles, ownerOnly: true },
-      { id: 'masters', label: 'Masters', icon: BookOpen, ownerOnly: true },
       { id: 'backup', label: 'Backup & Users', icon: DatabaseBackup, ownerOnly: true },
     ],
   },
@@ -189,20 +189,18 @@ const AppShell: React.FC = () => {
         return <PurchaseScreen />;
       case 'supply':
         return <SupplySheetScreen />;
-      case 'stock':
-        return <StockScreen />;
       case 'bills':
         return <PartyBillsScreen />;
       case 'cashbook':
         return <CashBookScreen />;
       case 'employees':
         return <EmployeesScreen />;
+      case 'customers':
+        return <CustomersScreen />;
       case 'reports':
         return <ReportsScreen />;
       case 'setup':
         return <SetupWizardScreen />;
-      case 'masters':
-        return <MastersScreen />;
       case 'backup':
         return <SettingsScreen />;
     }
