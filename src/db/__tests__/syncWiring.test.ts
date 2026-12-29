@@ -220,6 +220,88 @@ describe('Phase 9D: Sync Wiring, Auth Cache, Agency Guard & Conflict Review', ()
     adapter.close();
   });
 
+  it('pushes employeeReturns (8->4) before employeeSupplies decrease (10->5) even when supply was queued first', async () => {
+    const adapter = await setupAdapter();
+    const pushOrder: Array<{ table: string; qty: number; hasPrevQtyHint: boolean }> = [];
+
+    const transport: SyncTransport = {
+      fetchRow: async () => ({ ok: true, row: null }),
+      upsertRow: async (remoteTable, row) => {
+        pushOrder.push({
+          table: remoteTable,
+          qty: Number(row.quantity),
+          hasPrevQtyHint: '_prevQuantity' in row,
+        });
+        return { ok: true, row: { ...row, server_updated_at: '2026-12-01T10:00:00.000Z' } };
+      },
+      pullDelta: async () => ({ ok: true, rows: [] }),
+      fetchStaffEmployeeDirectory: async () => ({ ok: true, rows: [] }),
+      fetchAgencyHeader: async () => ({ ok: true, row: null }),
+    };
+
+    const supplyDb: LedgerDatabase = {
+      ...createEmptyDatabase(),
+      agencyId: AGENCY_A,
+      employeeSupplies: [
+        {
+          id: 'es-10-5',
+          date: '2026-12-01',
+          employeeId: 'emp-1',
+          publicationId: 'pub-1',
+          quantity: 10,
+          updatedAt: '2026-12-01T06:00:00.000Z',
+          version: 1,
+        },
+      ],
+      employeeReturns: [
+        {
+          id: 'er-8-4',
+          date: '2026-12-01',
+          employeeId: 'emp-1',
+          publicationId: 'pub-1',
+          quantity: 8,
+          updatedAt: '2026-12-01T06:00:00.000Z',
+          version: 1,
+        },
+      ],
+    };
+    const supplyAfter: LedgerDatabase = {
+      ...supplyDb,
+      employeeSupplies: [{ ...supplyDb.employeeSupplies[0], quantity: 5 }],
+    };
+    const returnAfter: LedgerDatabase = {
+      ...supplyAfter,
+      employeeReturns: [{ ...supplyAfter.employeeReturns[0], quantity: 4 }],
+    };
+    await adapter.saveDatabase(returnAfter);
+
+    // Enqueue supply decrease FIRST (earlier timestamp) and return decrease SECOND
+    await enqueueChangesForSync(supplyDb, supplyAfter, adapter, {
+      enabled: true,
+      agencyId: AGENCY_A,
+      now: '2026-12-01T07:00:00.000Z',
+    });
+    await enqueueChangesForSync(supplyAfter, returnAfter, adapter, {
+      enabled: true,
+      agencyId: AGENCY_A,
+      now: '2026-12-01T07:01:00.000Z',
+    });
+
+    const engine = createSyncEngine({
+      repository: adapter,
+      transport,
+      agencyId: AGENCY_A,
+      userRole: 'owner',
+    });
+    const res = await engine.syncNow();
+    expect(res.status).toBe('synced');
+    expect(pushOrder).toEqual([
+      { table: 'employee_returns', qty: 4, hasPrevQtyHint: false },
+      { table: 'employee_supplies', qty: 5, hasPrevQtyHint: false },
+    ]);
+    adapter.close();
+  });
+
   it('guards against cross-agency merge and allows Owner attach-local queueing', async () => {
     const adapter = await setupAdapter();
 

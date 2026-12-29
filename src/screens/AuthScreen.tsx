@@ -29,6 +29,7 @@ export const AuthScreen: React.FC = () => {
     login,
     resetOwnerPasswordWithRecovery,
     signInWithCloud,
+    completeCloudAgencySetup,
     signUpWithCloud,
     confirmAgencyAttachLocal,
     confirmAgencyReplaceLocal,
@@ -63,10 +64,11 @@ export const AuthScreen: React.FC = () => {
   const [recoveryInput, setRecoveryInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
-  // Cloud forgot password / OTP state
+  // Cloud forgot password / OTP / cross-device confirmed setup state
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [emailNotice, setEmailNotice] = useState('');
+  const [needsAgencySetup, setNeedsAgencySetup] = useState(false);
 
   // Status state
   const [error, setError] = useState('');
@@ -188,6 +190,119 @@ export const AuthScreen: React.FC = () => {
               </Button>
             </div>
           </div>
+        </Card>
+      </div>
+    );
+  }
+
+  // ---------- 1B. Cross-Device Confirmed Owner Profile Setup ----------
+  if (cloudConfigured && needsAgencySetup) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-4">
+        <Card className="w-full max-w-md p-6 shadow-xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+              <Cloud className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-[var(--ink-primary)]">
+                Complete Agency Setup
+              </h1>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Finish creating your agency profile for this verified email.
+              </p>
+            </div>
+          </div>
+
+          {emailNotice && (
+            <div className="mt-4 rounded-lg border border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent-in)]">
+              {emailNotice}
+            </div>
+          )}
+          {error && (
+            <div className="mt-4 rounded-lg border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-3.5 py-2.5 text-sm font-medium text-[var(--accent-due)]">
+              {error}
+            </div>
+          )}
+
+          <form
+            className="mt-4 space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError('');
+              setBusy(true);
+              try {
+                const res = await completeCloudAgencySetup({
+                  agentName: ownerName,
+                  agencyName,
+                  phone,
+                  address,
+                });
+                if (!res.ok) setError(res.error ?? 'Could not finish agency setup.');
+                else setNeedsAgencySetup(false);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              Agent / Owner Name *
+              <input
+                type="text"
+                required
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              Agency Name *
+              <input
+                type="text"
+                required
+                value={agencyName}
+                onChange={(e) => setAgencyName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              Phone *
+              <input
+                type="text"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+              Address *
+              <input
+                type="text"
+                required
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+              />
+            </label>
+            <div className="flex gap-2 pt-1">
+              <Button
+                variant="secondary"
+                className="flex-1"
+                disabled={busy}
+                onClick={() => {
+                  setNeedsAgencySetup(false);
+                  setError('');
+                  setEmailNotice('');
+                }}
+              >
+                Back
+              </Button>
+              <Button type="submit" variant="primary" className="flex-1" disabled={busy}>
+                {busy ? 'Saving...' : 'Finish Setup'}
+              </Button>
+            </div>
+          </form>
         </Card>
       </div>
     );
@@ -333,8 +448,14 @@ export const AuthScreen: React.FC = () => {
     try {
       const res = await signInWithCloud(email, password);
       if (!res.ok) {
-        if (res.needsEmailConfirmation) setEmailNotice(res.error ?? '');
-        else setError(res.error ?? 'Could not sign in.');
+        if (res.needsAgencySetup) {
+          setNeedsAgencySetup(true);
+          setEmailNotice(res.error ?? '');
+        } else if (res.needsEmailConfirmation) {
+          setEmailNotice(res.error ?? '');
+        } else {
+          setError(res.error ?? 'Could not sign in.');
+        }
       }
     } finally {
       setBusy(false);

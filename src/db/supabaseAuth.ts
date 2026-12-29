@@ -25,7 +25,12 @@ export interface PendingOwnerSignupMeta {
 
 export type CloudAuthResult =
   | { ok: true; session: CachedCloudSession }
-  | { ok: false; error: string; needsEmailConfirmation?: boolean };
+  | {
+      ok: false;
+      error: string;
+      needsEmailConfirmation?: boolean;
+      needsAgencySetup?: boolean;
+    };
 
 export function readCachedCloudSession(storage?: Storage): CachedCloudSession | null {
   try {
@@ -222,7 +227,9 @@ export async function cloudSignIn(email: string, password: string): Promise<Clou
     } else {
       return {
         ok: false,
-        error: 'Account profile not found. Complete agency registration or contact your owner.',
+        needsAgencySetup: true,
+        error:
+          'Your email is verified, but your agency profile is not set up yet. Enter your agency details below to finish.',
       };
     }
   }
@@ -315,6 +322,54 @@ export async function cloudSignUpOwner(params: {
 
   writePendingOwnerSignupMeta(null);
   return fetchProfileAndAgency(data.user.id, cleanEmail);
+}
+
+/**
+ * Finish atomic Owner agency/profile creation when a user confirmed their email on a
+ * different device/browser (or after clearing localStorage) so they are never stuck
+ * without a `public.profiles` row.
+ */
+export async function cloudCompleteOwnerAgencySetup(params: {
+  agentName: string;
+  agencyName: string;
+  address: string;
+  phone: string;
+}): Promise<CloudAuthResult> {
+  const agentName = params.agentName.trim();
+  const agencyName = params.agencyName.trim();
+  const address = params.address.trim();
+  const phone = params.phone.trim();
+
+  if (!agentName) return { ok: false, error: 'Agent / Owner Name is required.' };
+  if (!agencyName) return { ok: false, error: 'Agency Name is required.' };
+  if (!address) return { ok: false, error: 'Address is required.' };
+  if (!phone) return { ok: false, error: 'Phone number is required.' };
+  if (isNetworkUnavailable()) {
+    return { ok: false, error: 'You are offline. Connect to finish agency setup.' };
+  }
+
+  const client = getSupabaseClient();
+  if (!client) return { ok: false, error: 'Cloud sync is not configured.' };
+
+  const { data: userData, error: userErr } = await client.auth.getUser();
+  if (userErr || !userData?.user) {
+    return { ok: false, error: 'Session expired. Please sign in again.' };
+  }
+
+  const email = (userData.user.email ?? '').toLowerCase();
+  const { error: rpcErr } = await client.rpc('create_agency_and_owner', {
+    p_agency_name: agencyName,
+    p_owner_name: agentName,
+    p_phone: phone,
+    p_address: address,
+    p_username: email ? email.split('@')[0] : '',
+  });
+  if (rpcErr) {
+    return { ok: false, error: rpcErr.message || 'Could not finish agency setup.' };
+  }
+
+  writePendingOwnerSignupMeta(null);
+  return fetchProfileAndAgency(userData.user.id, email);
 }
 
 export async function cloudRequestPasswordReset(

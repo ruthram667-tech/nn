@@ -23,10 +23,12 @@ self.addEventListener('fetch', (event) => {
   // Never cache Supabase Auth / PostgREST / Edge Functions / Realtime requests
   if (
     url.hostname.endsWith('.supabase.co') ||
+    url.hostname.endsWith('.supabase.in') ||
     url.pathname.startsWith('/auth/v1/') ||
     url.pathname.startsWith('/rest/v1/') ||
     url.pathname.startsWith('/functions/v1/') ||
-    url.pathname.startsWith('/realtime/v1/')
+    url.pathname.startsWith('/realtime/v1/') ||
+    url.pathname.startsWith('/storage/v1/')
   ) {
     return;
   }

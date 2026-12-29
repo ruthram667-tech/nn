@@ -45,6 +45,7 @@ import {
   isCloudSyncConfigured,
 } from '../db/supabaseClient';
 import {
+  cloudCompleteOwnerAgencySetup,
   cloudCreateStaffAccount,
   cloudRefreshSessionIfOnline,
   cloudRequestPasswordReset,
@@ -241,7 +242,18 @@ interface AppContextValue {
   lastSyncError: string | null;
   syncModalOpen: boolean;
   setSyncModalOpen: (open: boolean) => void;
-  signInWithCloud: (email: string, password: string) => Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }>;
+  signInWithCloud: (email: string, password: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    needsEmailConfirmation?: boolean;
+    needsAgencySetup?: boolean;
+  }>;
+  completeCloudAgencySetup: (params: {
+    agentName: string;
+    agencyName: string;
+    address: string;
+    phone: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   signUpWithCloud: (params: {
     agentName: string;
     agencyName: string;
@@ -1001,6 +1013,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signUpWithCloud: AppContextValue['signUpWithCloud'] = useCallback(
     async (params) => {
       const res = await cloudSignUpOwner(params);
+      if (!res.ok) return res;
+      await handleCloudAuthSuccess(res.session);
+      return { ok: true };
+    },
+    [handleCloudAuthSuccess]
+  );
+
+  const completeCloudAgencySetup: AppContextValue['completeCloudAgencySetup'] = useCallback(
+    async (params) => {
+      const res = await cloudCompleteOwnerAgencySetup(params);
       if (!res.ok) return res;
       await handleCloudAuthSuccess(res.session);
       return { ok: true };
@@ -3358,6 +3380,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncModalOpen,
     setSyncModalOpen,
     signInWithCloud,
+    completeCloudAgencySetup,
     signUpWithCloud,
     confirmAgencyAttachLocal,
     confirmAgencyReplaceLocal,
