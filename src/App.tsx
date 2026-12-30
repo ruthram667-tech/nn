@@ -1,25 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
-  BarChart3,
+  ArrowLeft,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ClipboardList,
   Cloud,
   DatabaseBackup,
+  HelpCircle,
   Home,
   LogOut,
-  MoreHorizontal,
-  PackagePlus,
-  Receipt,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
-  UserRound,
-  Users,
-  Wallet,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -30,6 +24,7 @@ import { STRINGS, weekdayLabel } from './i18n/strings';
 import { AppProvider, OWNER_ONLY_SCREENS, useApp } from './state/AppContext';
 import { Badge, Button, ToastStack } from './components/ui';
 import { CloudSyncModal } from './components/CloudSyncPanel';
+import { HUB_MODULES, PortalHub } from './components/PortalHub';
 import { RecoveryScreen } from './components/RecoveryScreen';
 import { AuthScreen } from './screens/AuthScreen';
 import { SetupWizardScreen } from './screens/SetupWizardScreen';
@@ -42,63 +37,6 @@ import { EmployeesScreen } from './screens/EmployeesScreen';
 import { CustomersScreen } from './screens/CustomersScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
-
-interface NavGroup {
-  label: string;
-  ownerOnly?: boolean;
-  items: Array<{ id: ScreenId; label: string; icon: typeof Home; ownerOnly?: boolean }>;
-}
-
-const NAV_GROUPS: NavGroup[] = [
-  {
-    label: 'Dashboard',
-    items: [{ id: 'dashboard', label: 'Dashboard', icon: Home }],
-  },
-  {
-    label: 'Daily Entry',
-    items: [
-      { id: 'purchase', label: 'Purchase', icon: PackagePlus },
-      { id: 'supply', label: 'Supply Sheet', icon: ClipboardList },
-    ],
-  },
-  {
-    label: 'Billing',
-    items: [{ id: 'bills', label: 'Supply Bill', icon: Receipt }],
-  },
-  {
-    label: 'Cash Book',
-    items: [{ id: 'cashbook', label: 'Cash Book', icon: Wallet }],
-  },
-  {
-    label: 'Employees',
-    ownerOnly: true,
-    items: [{ id: 'employees', label: 'Employees', icon: Users, ownerOnly: true }],
-  },
-  {
-    label: 'Customers',
-    items: [{ id: 'customers', label: 'Customers', icon: UserRound }],
-  },
-  {
-    label: 'Reports',
-    ownerOnly: true,
-    items: [{ id: 'reports', label: 'Reports', icon: BarChart3, ownerOnly: true }],
-  },
-  {
-    label: 'Setup',
-    ownerOnly: true,
-    items: [
-      { id: 'setup', label: 'Setup Wizard', icon: Sparkles, ownerOnly: true },
-      { id: 'backup', label: 'Backup & Users', icon: DatabaseBackup, ownerOnly: true },
-    ],
-  },
-];
-
-const MOBILE_PRIMARY: Array<{ id: ScreenId; label: string; icon: typeof Home }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: Home },
-  { id: 'purchase', label: 'Purchase', icon: PackagePlus },
-  { id: 'supply', label: 'Supply', icon: ClipboardList },
-  { id: 'bills', label: 'Billing', icon: Receipt },
-];
 
 const AppShell: React.FC = () => {
   const {
@@ -130,9 +68,28 @@ const AppShell: React.FC = () => {
     syncNow,
   } = useApp();
 
-  const [moreOpen, setMoreOpen] = useState(false);
+  // Default to the clean Portal Hub card grid on load / after login (sidebar removed)
+  const [showHub, setShowHub] = useState(true);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
+
+  // Reset to Portal Hub whenever a user signs out
+  useEffect(() => {
+    if (!currentUser) {
+      setShowHub(true);
+      setAccountMenuOpen(false);
+      setSupportOpen(false);
+    }
+  }, [currentUser]);
+
+  const openScreen = (screen: ScreenId) => {
+    setActiveScreen(screen);
+    setShowHub(false);
+    setAccountMenuOpen(false);
+  };
 
   const handleLogoutClick = () => {
+    setAccountMenuOpen(false);
     if (cloudSession && pendingOutboxCount > 0) {
       const ok = window.confirm(
         `You have ${pendingOutboxCount} unsynced change(s) stored safely on this device. Signing out will NOT erase local data, but pending changes will wait until you sign back in. Sign out now?`
@@ -142,14 +99,14 @@ const AppShell: React.FC = () => {
     logout();
   };
 
-  // Wait for async IndexedDB hydration before rendering Auth/Wizard so returning users never flash "Create Agency"
+  // Wait for async IndexedDB hydration before rendering Auth/Wizard
   if (isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[var(--bg-app)] p-6">
         <div className="text-center">
           <div className="mx-auto h-9 w-9 animate-spin rounded-full border-4 border-[var(--border-ledger)] border-t-[var(--accent-primary)]" />
           <div className="mt-3 text-base font-semibold text-[var(--ink-primary)]">
-            Loading ledger database...
+            Loading {STRINGS.appName}...
           </div>
         </div>
       </div>
@@ -173,7 +130,7 @@ const AppShell: React.FC = () => {
     );
   }
 
-  // Login / Create Agency is the ONLY gate
+  // Minimal Login / Create Agency card (no hero intro)
   if (!currentUser) {
     return (
       <>
@@ -193,11 +150,10 @@ const AppShell: React.FC = () => {
     );
   }
 
-  const visibleGroups = NAV_GROUPS.filter((g) => !g.ownerOnly || isOwner);
-  const allVisibleItems = visibleGroups.flatMap((g) => g.items);
-
   const weekday = weekdayLabel(getWeekdayFromISO(selectedDate));
   const todayISO = getTodayISO();
+  const activeMeta = HUB_MODULES.find((m) => m.id === activeScreen);
+  const agencyName = cloudSession?.agencyName || db.settings.agencyNameEn || STRINGS.appName;
 
   const renderScreen = () => {
     // Hard RBAC guard so Staff cannot open owner-only screens
@@ -228,329 +184,362 @@ const AppShell: React.FC = () => {
     }
   };
 
-  const navigate = (id: ScreenId) => {
-    setActiveScreen(id);
-    setMoreOpen(false);
+  const renderSyncPill = () => {
+    if (!cloudConfigured || !cloudSession) {
+      return (
+        <span className="hidden items-center gap-1.5 rounded-full bg-white/95 px-3 py-1 text-xs font-semibold text-[#1F6E2F] shadow-sm sm:inline-flex">
+          <WifiOff className="h-3.5 w-3.5 text-[#43A047]" />
+          Offline
+        </span>
+      );
+    }
+
+    const toneCls =
+      headerSyncState === 'synced'
+        ? 'bg-[#E6F5E8] text-[#1B5E20]'
+        : headerSyncState === 'syncing'
+        ? 'animate-pulse bg-white text-[#1B5E20]'
+        : headerSyncState === 'conflict'
+        ? 'bg-[#FEF3C7] text-[#92400E]'
+        : headerSyncState === 'error'
+        ? 'bg-[#FDECEC] text-[#B91C1C]'
+        : 'bg-white/90 text-[#374151]';
+
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          if (headerSyncState === 'error') {
+            void syncNow({ ignoreBackoff: true });
+          }
+          setSyncModalOpen(true);
+        }}
+        title="Open Cloud Sync & Conflict Review"
+        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold shadow-sm transition hover:opacity-95 ${toneCls}`}
+      >
+        {headerSyncState === 'syncing' ? (
+          <>
+            <RefreshCw className="h-3 w-3 animate-spin" />
+            <span>Syncing ({pendingOutboxCount})</span>
+          </>
+        ) : headerSyncState === 'conflict' ? (
+          <>
+            <ShieldAlert className="h-3.5 w-3.5" />
+            <span>Conflicts ({conflictOutboxItems.length})</span>
+          </>
+        ) : headerSyncState === 'error' ? (
+          <>
+            <AlertTriangle className="h-3.5 w-3.5" />
+            <span>Sync Error</span>
+          </>
+        ) : headerSyncState === 'offline' ? (
+          <>
+            <WifiOff className="h-3.5 w-3.5" />
+            <span>Offline</span>
+          </>
+        ) : (
+          <>
+            <span className="h-2 w-2 rounded-full bg-[#43A047]" />
+            <span>Synced</span>
+          </>
+        )}
+      </button>
+    );
   };
 
   return (
-    <div className="flex min-h-screen bg-[var(--bg-app)] text-[var(--ink-primary)]">
-      {/* Desktop Left Sidebar */}
-      <aside className="no-print hidden w-64 shrink-0 flex-col border-r border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)] lg:flex">
-        <div className="border-b border-[var(--border-ledger)] px-5 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-primary)] text-sm font-extrabold tracking-tight text-[var(--ink-on-accent)] shadow-sm">
-              UX
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-base font-bold leading-tight text-[var(--ink-primary)]">
-                {db.settings.agencyNameEn || STRINGS.appName}
+    <div className="flex min-h-screen flex-col bg-[var(--bg-app)] text-[var(--ink-primary)]">
+      {/* Forest-Green Top Navbar (replaces sidebar navigation) */}
+      <header className="no-print sticky top-0 z-30 bg-[#1B4323] text-white shadow-md">
+        <div className="mx-auto flex h-14 w-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6">
+          {/* Left: Brand + Home */}
+          <div className="flex min-w-0 items-center gap-3 sm:gap-5">
+            <button
+              type="button"
+              onClick={() => setShowHub(true)}
+              className="flex cursor-pointer items-center gap-2.5 text-left focus-visible:outline-white"
+            >
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-[#43A047] text-xs font-extrabold tracking-tight text-white shadow-sm">
+                UX
               </div>
-              <div className="truncate text-xs font-medium text-[var(--ink-muted)]">
+              <span className="truncate text-sm font-bold tracking-tight text-white sm:text-base">
                 {STRINGS.appName}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <nav className="flex-1 space-y-4 overflow-y-auto px-3 py-4">
-          {visibleGroups.map((group) => (
-            <div key={group.label}>
-              {group.items.length > 1 && (
-                <div className="mb-1 px-3 text-[11px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                  {group.label}
-                </div>
-              )}
-              <div className="space-y-0.5">
-                {group.items.map(({ id, label, icon: Icon }) => {
-                  const active = activeScreen === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => navigate(id)}
-                      className={`flex w-full cursor-pointer items-center gap-3 rounded-lg px-3.5 py-2 text-left text-base font-medium transition ${
-                        active
-                          ? 'bg-[var(--accent-primary)] font-bold text-[var(--ink-on-accent)] shadow-sm'
-                          : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]'
-                      }`}
-                    >
-                      <Icon className="h-5 w-5 shrink-0" />
-                      <span className="truncate">{label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </nav>
-
-        <div className="space-y-2.5 border-t border-[var(--border-ledger)] px-4 py-3.5 text-xs text-[var(--ink-secondary)]">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-primary)]">
-              {cloudSession ? (
-                <>
-                  <Cloud className="h-3.5 w-3.5 text-[var(--accent-in)]" />
-                  Cloud
-                </>
-              ) : (
-                <>
-                  <WifiOff className="h-3.5 w-3.5 text-[var(--accent-in)]" />
-                  Offline
-                </>
-              )}
-            </span>
-            <Badge tone="primary">
-              {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
-            </Badge>
-          </div>
-          <div className="truncate text-[11px] font-medium text-[var(--ink-muted)]">
-            {currentUser.displayName}
-          </div>
-          <button
-            type="button"
-            onClick={handleLogoutClick}
-            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]"
-          >
-            <LogOut className="h-4 w-4" />
-            Logout
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="no-print sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]/95 px-4 py-3 backdrop-blur-sm sm:px-6">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="mr-1 hidden min-w-0 flex-col leading-tight sm:flex">
-              <span className="max-w-[200px] truncate text-sm font-bold text-[var(--ink-primary)]">
-                {cloudSession?.agencyName || db.settings.agencyNameEn || STRINGS.appName}
               </span>
-              <span className="max-w-[200px] truncate text-[11px] font-medium text-[var(--ink-muted)]">
-                {currentUser.displayName}
-              </span>
-            </div>
-            <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] p-0.5">
-              <button
-                type="button"
-                onClick={() => setSelectedDate(shiftDateISO(selectedDate, -1))}
-                title={STRINGS.prevDay}
-                aria-label={STRINGS.prevDay}
-                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <label className="flex cursor-pointer items-center gap-2 px-2 text-base font-bold">
-                <CalendarDays className="hidden h-4 w-4 text-[var(--accent-primary)] sm:block" />
-                <input
-                  type="date"
-                  value={selectedDate}
-                  onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
-                  className="tabular-nums cursor-pointer bg-transparent font-bold text-[var(--ink-primary)] outline-none"
-                />
-                <span className="hidden rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--accent-primary)] md:inline">
-                  {weekday}
-                </span>
-              </label>
-              <button
-                type="button"
-                onClick={() => setSelectedDate(shiftDateISO(selectedDate, 1))}
-                title={STRINGS.nextDay}
-                aria-label={STRINGS.nextDay}
-                className="cursor-pointer rounded-md p-2 text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-primary)]"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
+            </button>
 
-            {selectedDate !== todayISO && (
-              <button
-                type="button"
-                onClick={() => setSelectedDate(todayISO)}
-                className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--ink-primary)]"
-              >
-                {STRINGS.today} ({formatDateIN(todayISO)})
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {cloudConfigured && cloudSession && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (headerSyncState === 'error') {
-                    void syncNow({ ignoreBackoff: true });
-                  }
-                  setSyncModalOpen(true);
-                }}
-                title="Open Cloud Sync & Conflict Review"
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition ${
-                  headerSyncState === 'synced'
-                    ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
-                    : headerSyncState === 'syncing'
-                    ? 'animate-pulse border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                    : headerSyncState === 'conflict'
-                    ? 'border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] text-[var(--accent-amber)]'
-                    : headerSyncState === 'error'
-                    ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-                }`}
-              >
-                {headerSyncState === 'syncing' ? (
-                  <>
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    <span>Syncing ({pendingOutboxCount})</span>
-                  </>
-                ) : headerSyncState === 'conflict' ? (
-                  <>
-                    <ShieldAlert className="h-3.5 w-3.5" />
-                    <span>Conflicts ({conflictOutboxItems.length})</span>
-                  </>
-                ) : headerSyncState === 'error' ? (
-                  <>
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>Sync Error</span>
-                  </>
-                ) : headerSyncState === 'offline' ? (
-                  <>
-                    <WifiOff className="h-3.5 w-3.5" />
-                    <span>Offline</span>
-                  </>
-                ) : (
-                  <>
-                    <Cloud className="h-3.5 w-3.5" />
-                    <span>Synced</span>
-                  </>
-                )}
-              </button>
-            )}
-            <span
-              title={saveStatus === 'error' ? saveError ?? 'Save failed' : undefined}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
-                saveStatus === 'saved'
-                  ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
-                  : saveStatus === 'error'
-                  ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                  : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+            <button
+              type="button"
+              onClick={() => setShowHub(true)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-semibold transition sm:text-sm ${
+                showHub
+                  ? 'bg-white/15 text-white'
+                  : 'text-white/85 hover:bg-white/10 hover:text-white'
               }`}
             >
-              {saveStatus === 'error' ? (
-                <AlertTriangle className="h-3.5 w-3.5" />
-              ) : (
-                <Check className="h-3.5 w-3.5" />
+              <Home className="h-4 w-4" />
+              <span>Home</span>
+            </button>
+          </div>
+
+          {/* Right: Sync pill, User dropdown, Support, Red Logout */}
+          <div className="flex items-center gap-2 sm:gap-3">
+            {renderSyncPill()}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-white/95 transition hover:bg-white/10 sm:text-sm"
+              >
+                <span className="hidden max-w-[180px] truncate md:inline">
+                  {cloudSession?.email || currentUser.username}
+                </span>
+                <span className="max-w-[90px] truncate md:hidden">{currentUser.displayName}</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+              </button>
+
+              {accountMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-10"
+                    onClick={() => setAccountMenuOpen(false)}
+                  />
+                  <div className="absolute right-0 z-20 mt-2 w-60 overflow-hidden rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)] shadow-[var(--shadow-elevated)]">
+                    <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3.5 py-2.5">
+                      <div className="truncate text-sm font-bold">{currentUser.displayName}</div>
+                      <div className="truncate text-xs text-[var(--ink-secondary)]">
+                        {agencyName}
+                      </div>
+                      <div className="mt-1.5">
+                        <Badge tone="primary">
+                          {currentUser.role === 'owner' ? 'Owner' : 'Staff'}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="p-1.5 text-sm">
+                      {cloudConfigured && cloudSession && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            setSyncModalOpen(true);
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+                        >
+                          <Cloud className="h-4 w-4 text-[var(--accent-primary)]" />
+                          Cloud Sync &amp; Conflicts
+                        </button>
+                      )}
+                      {isOwner && (
+                        <button
+                          type="button"
+                          onClick={() => openScreen('backup')}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+                        >
+                          <DatabaseBackup className="h-4 w-4 text-[var(--accent-primary)]" />
+                          Backup &amp; Users
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleLogoutClick}
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--status-due-ink)] hover:bg-[var(--status-due-bg)]"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        Logout
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
-              {saveStatus === 'saved'
-                ? STRINGS.saved
-                : saveStatus === 'error'
-                ? 'Save Failed'
-                : STRINGS.saving}
-            </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSupportOpen(true)}
+              className="hidden cursor-pointer rounded-md px-2 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/10 hover:text-white sm:inline-flex sm:text-sm"
+            >
+              Support
+            </button>
+
             <button
               type="button"
               onClick={handleLogoutClick}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] lg:hidden"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[#E53935] px-3 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#DC2626] sm:text-sm"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Logout
+              <span>Logout</span>
             </button>
           </div>
-        </header>
+        </div>
+      </header>
 
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 pb-24 sm:p-6 lg:pb-8">
-          {saveStatus === 'error' && (
-            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-4 py-2.5 text-sm text-[var(--accent-due)]">
-              <div className="flex items-center gap-2 font-medium">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>
-                  Changes could not be saved: {saveError || 'Storage error.'} Download a JSON backup right away so nothing is lost.
+      {/* Sub-header Utility Bar (shown on inner module screens, hidden on clean Home Hub) */}
+      {!showHub && (
+        <div className="no-print border-b border-[var(--border-ledger)] bg-[var(--bg-surface)]">
+          <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowHub(true)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Home
+              </button>
+              <div className="flex min-w-0 flex-col leading-tight">
+                <span className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                  {activeMeta?.label ?? STRINGS.appName}
+                </span>
+                <span className="truncate text-[11px] font-medium text-[var(--ink-muted)]">
+                  {agencyName} • {currentUser.displayName}
                 </span>
               </div>
-              {isOwner && activeScreen !== 'backup' && (
-                <Button size="sm" variant="danger" onClick={() => setActiveScreen('backup')}>
-                  Download Backup
-                </Button>
-              )}
             </div>
-          )}
-          {isBackupDue && activeScreen !== 'backup' && (
-            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-2.5 text-sm text-[var(--accent-amber)]">
-              <div className="flex items-center gap-2 font-medium">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>Backup reminder: download a JSON backup file to keep your agency data safe.</span>
-              </div>
-              <Button size="sm" variant="secondary" onClick={() => setActiveScreen('backup')}>
-                Backup Now
-              </Button>
-            </div>
-          )}
-          {renderScreen()}
-        </main>
-      </div>
 
-      {/* Mobile Bottom Tabs */}
-      <nav className="no-print pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)] lg:hidden">
-        <div className="grid grid-cols-5">
-          {MOBILE_PRIMARY.map(({ id, label, icon: Icon }) => {
-            const active = activeScreen === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => navigate(id)}
-                className={`flex cursor-pointer flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold ${
-                  active ? 'text-[var(--accent-primary)]' : 'text-[var(--ink-muted)]'
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(shiftDateISO(selectedDate, -1))}
+                  title={STRINGS.prevDay}
+                  aria-label={STRINGS.prevDay}
+                  className="cursor-pointer rounded-md p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-primary)]"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <label className="flex cursor-pointer items-center gap-2 px-2 text-sm font-bold">
+                  <CalendarDays className="hidden h-4 w-4 text-[var(--accent-primary)] sm:block" />
+                  <input
+                    type="date"
+                    value={selectedDate}
+                    onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+                    className="tabular-nums cursor-pointer bg-transparent font-bold text-[var(--ink-primary)] outline-none"
+                  />
+                  <span className="hidden rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--status-paid-ink)] md:inline">
+                    {weekday}
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(shiftDateISO(selectedDate, 1))}
+                  title={STRINGS.nextDay}
+                  aria-label={STRINGS.nextDay}
+                  className="cursor-pointer rounded-md p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--accent-primary)]"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              {selectedDate !== todayISO && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDate(todayISO)}
+                  className="cursor-pointer rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                >
+                  {STRINGS.today} ({formatDateIN(todayISO)})
+                </button>
+              )}
+
+              <span
+                title={saveStatus === 'error' ? saveError ?? 'Save failed' : undefined}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${
+                  saveStatus === 'saved'
+                    ? 'border-[var(--accent-in-border)] bg-[var(--accent-in-soft)] text-[var(--accent-in)]'
+                    : saveStatus === 'error'
+                    ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-in)]'
                 }`}
               >
-                <Icon className="h-5 w-5" />
-                <span className="truncate">{label}</span>
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setMoreOpen(true)}
-            className="flex cursor-pointer flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-semibold text-[var(--ink-muted)]"
-          >
-            <MoreHorizontal className="h-5 w-5" />
-            <span>More</span>
-          </button>
+                {saveStatus === 'error' ? (
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                ) : (
+                  <Check className="h-3.5 w-3.5" />
+                )}
+                {saveStatus === 'saved'
+                  ? STRINGS.saved
+                  : saveStatus === 'error'
+                  ? 'Save Failed'
+                  : STRINGS.saving}
+              </span>
+            </div>
+          </div>
         </div>
-      </nav>
+      )}
 
-      {/* Mobile More Sheet */}
-      {moreOpen && (
-        <div className="no-print fixed inset-0 z-40 flex items-end lg:hidden">
-          <div className="fixed inset-0 bg-[#0F172A]/40" onClick={() => setMoreOpen(false)} />
-          <div className="relative z-10 w-full rounded-t-2xl border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] p-4 pb-8 shadow-2xl">
+      {/* Main Content */}
+      <main
+        className={`mx-auto w-full flex-1 p-4 sm:p-6 ${
+          showHub ? 'max-w-[1160px] bg-[var(--bg-surface)] sm:bg-transparent' : 'max-w-[1440px]'
+        }`}
+      >
+        {saveStatus === 'error' && (
+          <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-4 py-2.5 text-sm text-[var(--accent-due)]">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                Changes could not be saved: {saveError || 'Storage error.'} Download a JSON backup right away so nothing is lost.
+              </span>
+            </div>
+            {isOwner && (activeScreen !== 'backup' || showHub) && (
+              <Button size="sm" variant="danger" onClick={() => openScreen('backup')}>
+                Download Backup
+              </Button>
+            )}
+          </div>
+        )}
+
+        {isBackupDue && (activeScreen !== 'backup' || showHub) && (
+          <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-2.5 text-sm text-[var(--accent-amber)]">
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>Backup reminder: download a JSON backup file to keep your agency data safe.</span>
+            </div>
+            <Button size="sm" variant="secondary" onClick={() => openScreen('backup')}>
+              Backup Now
+            </Button>
+          </div>
+        )}
+
+        {showHub ? <PortalHub isOwner={isOwner} onSelect={openScreen} /> : renderScreen()}
+      </main>
+
+      {/* Support Modal */}
+      {supportOpen && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-[#0F172A]/40" onClick={() => setSupportOpen(false)} />
+          <div className="relative z-10 w-full max-w-md rounded-2xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-5 shadow-[var(--shadow-elevated)]">
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-base font-bold">More</span>
+              <div className="flex items-center gap-2">
+                <HelpCircle className="h-5 w-5 text-[var(--accent-primary)]" />
+                <h2 className="text-lg font-bold text-[var(--ink-primary)]">
+                  {STRINGS.appName} Support
+                </h2>
+              </div>
               <button
                 type="button"
-                onClick={() => setMoreOpen(false)}
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+                onClick={() => setSupportOpen(false)}
+                aria-label="Close support"
+                className="cursor-pointer rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {allVisibleItems
-                .filter((item) => !MOBILE_PRIMARY.some((m) => m.id === item.id))
-                .map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => navigate(id)}
-                    className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-3 text-left text-sm font-semibold ${
-                      activeScreen === id
-                        ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                        : 'border-[var(--border-ledger)] bg-[var(--bg-app)] text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{label}</span>
-                  </button>
-                ))}
+            <div className="space-y-3 text-sm text-[var(--ink-secondary)]">
+              <p>
+                Click <strong className="text-[var(--ink-primary)]">Home</strong> in the top bar anytime to return to the module hub.
+              </p>
+              <ul className="list-disc space-y-1.5 pl-5 text-[var(--ink-primary)]">
+                <li><strong>Purchase Tally:</strong> Received = Supplied + Sales + Balance.</li>
+                <li><strong>Supply Sheet:</strong> Employee-only entries sync Supplied directly into Purchase.</li>
+                <li><strong>Print Preview:</strong> Press <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-xs">Ctrl+P</kbd> for clean black-on-white A4 bills, 80mm receipts, and reports.</li>
+                <li><strong>Offline Safety:</strong> All records save locally in IndexedDB; download regular JSON backups from Backup &amp; Users.</li>
+              </ul>
+              <div className="flex justify-end pt-2">
+                <Button variant="primary" size="sm" onClick={() => setSupportOpen(false)}>
+                  Got It
+                </Button>
+              </div>
             </div>
           </div>
         </div>
