@@ -201,7 +201,7 @@ export const HUB_MODULES: HubModule[] = [
   {
     id: 'bills',
     label: 'Supply Bill',
-    description: 'Click here to generate monthly & daily customer bills',
+    description: 'Click here to generate daily supply bills & payments',
     icon: SupplyBillArt,
   },
   {
