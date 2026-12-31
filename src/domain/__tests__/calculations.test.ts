@@ -616,6 +616,31 @@ describe('Integer paise math and configurable rules', () => {
     expect(day2.salesQty).toBe(0);
     expect(day2.salesAmountPaise).toBe(0);
     expect(day2.isInvalid).toBe(false);
+
+    // Restored Party Supply Sheet fallback: when employeeSupplies is empty on a date,
+    // Purchase Supplied auto-populates from db.supplies!
+    db.supplies.push({
+      id: 'sup-party-day2',
+      date: '2026-12-02',
+      partyId: 'p-1',
+      publicationId: 'pub-a',
+      quantity: 35,
+      updatedAt: '2026-12-02T06:00:00Z',
+    });
+    db.purchases.push({
+      id: 'pur-a-day2',
+      date: '2026-12-02',
+      publicationId: 'pub-a',
+      quantity: 50,
+      suppliedOverride: null,
+      balanceOverride: 5,
+      updatedAt: '2026-12-02T06:05:00Z',
+    });
+    const day2WithPartySupply = computePurchaseRows('2026-12-02', db)[0];
+    expect(day2WithPartySupply.computedSuppliedQty).toBe(35);
+    expect(day2WithPartySupply.suppliedQty).toBe(35);
+    expect(day2WithPartySupply.salesQty).toBe(10); // 50 - 35 - 5 = 10
+    expect(day2WithPartySupply.salesAmountPaise).toBe(8000);
   });
 
   it('migrates v1/v2 storage cleanly to v3 without losing returns, home entries, or existing records', () => {

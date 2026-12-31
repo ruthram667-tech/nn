@@ -100,18 +100,21 @@ export const STRINGS = {
 
   supply: {
     title: 'Supply Sheet',
-    subtitle: 'Employees only  •  Sales = Supplied − Return  •  Syncs Supplied to Purchase.',
+    subtitle: 'Party-wise Supplied & Return matrix across all newspapers  •  Syncs Supplied to Purchase.',
+    partyCol: 'Party / Customer',
     employeeCol: 'Employee',
     suppliedCol: 'Supplied',
     salesCol: 'Sales',
     returnCol: 'Return',
+    netCol: 'Net',
+    addName: 'Add Name',
     totalEmployeesRow: 'Total (Employees)',
     totalSuppliedRow: 'Total Supplied',
     totalReturnRow: 'Return',
     netBalanceRow: 'Net Supplied Balance',
     salesAmountRow: 'Sales Amount',
     clearDay: 'Clear Day',
-    keyboardHint: 'Arrow keys move • Enter moves down • Sales Amount is display-only',
+    keyboardHint: 'Arrow keys move • Enter moves down • Returns capped at Supplied',
   },
 
   bills: {

@@ -31,6 +31,7 @@ import {
 import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
 import {
   clampReturnQty,
+  computeAutoSuppliedQty,
   validateEmployeeSupplyRow,
   validatePurchaseTally,
 } from '../domain/calculations';
@@ -1353,9 +1354,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? patch.balanceOverride ?? null
           : (existing?.balanceOverride ?? null);
 
-      const autoSupplied = (sourceDb.employeeSupplies ?? [])
-        .filter((s) => s.date === date && s.publicationId === publicationId)
-        .reduce((sum, s) => sum + (s.quantity || 0), 0);
+      const autoSupplied = computeAutoSuppliedQty(date, publicationId, sourceDb);
 
       const effectiveSupplied =
         nextSuppliedOverride !== null ? nextSuppliedOverride : autoSupplied;

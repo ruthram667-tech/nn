@@ -182,7 +182,7 @@ export const HUB_MODULES: HubModule[] = [
   {
     id: 'supply',
     label: 'Supply Sheet',
-    description: 'Click here to record employee supply & returns',
+    description: 'Click here to record daily party supply & returns',
     icon: SupplySheetArt,
   },
   {

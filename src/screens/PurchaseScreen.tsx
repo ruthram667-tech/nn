@@ -450,13 +450,14 @@ export const PurchaseScreen: React.FC = () => {
                                 if (rawVal.trim().startsWith('-')) return;
                                 const paise = rupeesToPaise(rawVal);
                                 const sameDayRule = row.rateRule?.effectiveFrom === selectedDate;
+                                const preservedWeekday = row.rateRule ? row.rateRule.weekday : null;
                                 upsertRateRule({
                                   id: sameDayRule
                                     ? row.rateRule!.id
-                                    : `rate-${pubId}-${selectedDate}`,
+                                    : `rate-${pubId}-${selectedDate}-${preservedWeekday ?? 'all'}`,
                                   publicationId: pubId,
                                   effectiveFrom: selectedDate,
-                                  weekday: sameDayRule ? row.rateRule!.weekday : null,
+                                  weekday: preservedWeekday,
                                   purchaseRatePaise: row.purchaseRatePaise,
                                   ratePaise: paise,
                                   isConfirmed: true,

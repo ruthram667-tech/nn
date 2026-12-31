@@ -531,7 +531,7 @@ const AppShell: React.FC = () => {
               </p>
               <ul className="list-disc space-y-1.5 pl-5 text-[var(--ink-primary)]">
                 <li><strong>Purchase Tally:</strong> Received = Supplied + Sales + Balance.</li>
-                <li><strong>Supply Sheet:</strong> Employee-only entries sync Supplied directly into Purchase.</li>
+                <li><strong>Supply Sheet:</strong> Party-wise Supplied &amp; Return grid syncs Supplied directly into Purchase.</li>
                 <li><strong>Print Preview:</strong> Press <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-xs">Ctrl+P</kbd> for clean black-on-white A4 bills, 80mm receipts, and reports.</li>
                 <li><strong>Offline Safety:</strong> All records save locally in IndexedDB; download regular JSON backups from Backup &amp; Users.</li>
               </ul>

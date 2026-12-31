@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   computeCashBookOpeningForDate,
@@ -46,6 +46,23 @@ export const CashBookScreen: React.FC = () => {
     [db.cashHeads]
   );
 
+  const effectiveHeadId = headById.has(headId)
+    ? headId
+    : (db.cashHeads[1]?.id ?? db.cashHeads[0]?.id ?? '');
+
+  // Keep entryDate and month window synced when the top Date Picker changes month/day
+  useEffect(() => {
+    if (!editingEntryId) {
+      setEntryDate(selectedDate);
+    }
+    const monthStart = selectedDate.slice(0, 7) + '-01';
+    if (fromDate.slice(0, 7) !== selectedDate.slice(0, 7)) {
+      setFromDate(monthStart);
+      setToDate(getMonthEndISO(selectedDate));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate]);
+
   const filteredEntries = useMemo(
     () =>
       db.cashEntries
@@ -73,11 +90,11 @@ export const CashBookScreen: React.FC = () => {
   const handleSubmitEntry = (e: React.FormEvent) => {
     e.preventDefault();
     const paise = rupeesToPaise(amount);
-    if (paise <= 0 || !headId) {
+    if (paise <= 0 || !effectiveHeadId) {
       notify('Select a head and enter a valid amount.', 'warning');
       return;
     }
-    const head = headById.get(headId);
+    const head = headById.get(effectiveHeadId);
     const desc = description.trim() || (head ? headLabel(head) : '');
     if (editingEntryId) {
       const existing = db.cashEntries.find((c) => c.id === editingEntryId);
@@ -87,7 +104,7 @@ export const CashBookScreen: React.FC = () => {
           ...existing,
           date: entryDate || selectedDate,
           type,
-          headId,
+          headId: effectiveHeadId,
           description: desc,
           amountPaise: paise,
         })
@@ -103,7 +120,7 @@ export const CashBookScreen: React.FC = () => {
       addCashEntry({
         date: entryDate || selectedDate,
         type,
-        headId,
+        headId: effectiveHeadId,
         description: desc,
         amountPaise: paise,
       })
@@ -331,7 +348,7 @@ export const CashBookScreen: React.FC = () => {
               {STRINGS.cashbook.head}
             </label>
             <select
-              value={headId}
+              value={effectiveHeadId}
               onChange={(e) => {
                 setHeadId(e.target.value);
                 const h = headById.get(e.target.value);

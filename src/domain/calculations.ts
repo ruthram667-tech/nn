@@ -786,10 +786,31 @@ export function validatePurchaseTally(params: {
 }
 
 /**
+ * Auto-sum Supplied copies for Purchase screen:
+ * Uses `employeeSupplies` when present for that date & publication (preserving
+ * historical/employee-sheet data without double-counting); otherwise auto-sums
+ * from the restored Party Supply Sheet (`db.supplies`).
+ */
+export function computeAutoSuppliedQty(
+  date: string,
+  publicationId: string,
+  db: LedgerDatabase
+): number {
+  const empSuppliedQty = (db.employeeSupplies ?? [])
+    .filter((s) => s.date === date && s.publicationId === publicationId)
+    .reduce((sum, s) => sum + (s.quantity || 0), 0);
+  if (empSuppliedQty > 0) return empSuppliedQty;
+  return (db.supplies ?? [])
+    .filter((s) => s.date === date && s.publicationId === publicationId)
+    .reduce((sum, s) => sum + (s.quantity || 0), 0);
+}
+
+/**
  * Compute Purchase screen rows for a single date (strictly independent per date).
  * - Tally formula: Received = Supplied + Sales + Balance
- * - Supplied auto-populates from the Employee Supply Sheet (`db.employeeSupplies`) sum
- *   for that date & newspaper, unless manually overridden via `suppliedOverride`.
+ * - Supplied auto-populates from `computeAutoSuppliedQty` (Employee Supply Sheet
+ *   if present, otherwise restored Party Supply Sheet `db.supplies`), unless manually
+ *   overridden via `suppliedOverride`.
  * - Balance is user-entered and defaults to 0.
  * - Sales = Received - Supplied - Balance (read-only).
  * - Sales Amount = Sales × selling rate (never Supplied).
@@ -806,9 +827,7 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
     const purchaseRatePaise = rule?.purchaseRatePaise ?? ratePaise;
     const receivedQty = entry?.quantity ?? 0;
 
-    const computedSuppliedQty = (db.employeeSupplies ?? [])
-      .filter((s) => s.date === date && s.publicationId === pub.id)
-      .reduce((sum, s) => sum + (s.quantity || 0), 0);
+    const computedSuppliedQty = computeAutoSuppliedQty(date, pub.id, db);
 
     const isSuppliedEdited =
       entry?.suppliedOverride !== null && entry?.suppliedOverride !== undefined;

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeAllPartyBillsForDate,
@@ -44,6 +44,16 @@ export const ReportsScreen: React.FC = () => {
   const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
   const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
   const [partyId, setPartyId] = useState(db.parties[0]?.id ?? '');
+
+  useEffect(() => {
+    const nextMonth = selectedDate.slice(0, 7);
+    if (monthISO !== nextMonth) {
+      setMonthISO(nextMonth);
+      setFromDate(`${nextMonth}-01`);
+      setToDate(getMonthEndISO(selectedDate));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate]);
 
   const parties = useMemo(
     () => [...db.parties].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),

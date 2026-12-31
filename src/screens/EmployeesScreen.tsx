@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarCheck, IndianRupee, Pencil, Plus, Trash2, Users } from 'lucide-react';
 import { computeSalarySheet, formatDateIN } from '../domain/calculations';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
@@ -38,8 +38,11 @@ export const EmployeesScreen: React.FC = () => {
   const [advAmount, setAdvAmount] = useState('');
   const [advNote, setAdvNote] = useState('');
 
-  // Salary month state
+  // Salary month state (keeps synced when top Date Picker switches months)
   const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
+  useEffect(() => {
+    setMonthISO(selectedDate.slice(0, 7));
+  }, [selectedDate]);
 
   const activeEmployees = useMemo(() => db.employees.filter((e) => e.active), [db.employees]);
   const selectedAdvEmp = advEmpId || activeEmployees[0]?.id || '';
