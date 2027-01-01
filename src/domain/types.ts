@@ -568,7 +568,9 @@ export interface PurchaseRow {
   computedSuppliedQty: number;
   suppliedQty: number;
   isSuppliedEdited: boolean;
+  computedBalanceQty: number;
   balanceQty: number;
+  isBalanceEdited: boolean;
   salesQty: number;
   salesAmountPaise: Paise;
   isInvalid: boolean;

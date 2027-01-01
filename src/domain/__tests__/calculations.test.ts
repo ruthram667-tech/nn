@@ -1077,13 +1077,14 @@ describe('Phase 4: Employee Supply Sheet redesign', () => {
     expect(sheet.netSuppliedBalanceQty).toBe(63);
     expect(sheet.salesAmountPaise).toBe(63 * 800);
 
-    // Purchase screen auto-populates Supplied = 70 (and does NOT auto-alter Purchase Balance)
+    // Purchase screen auto-populates Supplied = 70 and auto-populates Balance = 7 from Returns
     const purchaseRow = computePurchaseRows(TEST_LEDGER_DATE, db).find(
       (r) => r.publication.id === 'dinakaran'
     )!;
     expect(purchaseRow.computedSuppliedQty).toBe(70);
     expect(purchaseRow.suppliedQty).toBe(70);
-    expect(purchaseRow.balanceQty).toBe(0);
+    expect(purchaseRow.computedBalanceQty).toBe(7);
+    expect(purchaseRow.balanceQty).toBe(7);
 
     // Legacy customer supplies/returns and Cash Book stay untouched
     expect(JSON.stringify(db.supplies)).toBe(legacySuppliesBefore);
@@ -1813,5 +1814,13 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     expect(ds.cashBook.totalExpensePaise).toBe(1000);
     expect(ds.cashBook.closingBalancePaise).toBe(53000);
     expect(ds.totalReturnedQty).toBe(10); // 5 party + 5 supply sheet employee
+
+    // 5. Purchase Balance auto-fills from Supply Sheet Returns + Returns Screen (5 + 5 = 10; clearing override keeps auto)
+    db.purchases[0] = { ...db.purchases[0], balanceOverride: null };
+    const purWithAutoBalance = computePurchaseRows('2026-12-01', db)[0];
+    expect(purWithAutoBalance.computedBalanceQty).toBe(10);
+    expect(purWithAutoBalance.balanceQty).toBe(10);
+    expect(purWithAutoBalance.isBalanceEdited).toBe(false);
+    expect(purWithAutoBalance.salesQty).toBe(0); // 80 - 70 - 10 = 0
   });
 });

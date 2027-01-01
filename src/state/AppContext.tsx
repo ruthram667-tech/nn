@@ -37,6 +37,7 @@ import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
 import {
   buildOrRolloverMonthlyBills,
   clampReturnQty,
+  computeAutoBalanceQty,
   computeAutoSuppliedQty,
   recalculateMonthlyBillRecord,
   reconcilePurchaseSalesCashEntry,
@@ -1491,10 +1492,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : (existing?.balanceOverride ?? null);
 
       const autoSupplied = computeAutoSuppliedQty(date, publicationId, sourceDb);
+      const autoBalance = computeAutoBalanceQty(date, publicationId, sourceDb);
 
       const effectiveSupplied =
         nextSuppliedOverride !== null ? nextSuppliedOverride : autoSupplied;
-      const effectiveBalance = nextBalanceOverride !== null ? nextBalanceOverride : 0;
+      const effectiveBalance =
+        nextBalanceOverride !== null ? nextBalanceOverride : autoBalance;
 
       const check = validatePurchaseTally({
         receivedQty: nextQty,
@@ -1928,7 +1931,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 },
               ];
 
-        return {
+        const baseNext: LedgerDatabase = {
           ...prev,
           updatedAt: now,
           employeeReturns,
@@ -1941,6 +1944,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Employee return ${emp?.name ?? employeeId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${quantity}`,
           }),
         };
+        const syncedCash = reconcilePurchaseSalesCashEntry(date, baseNext, now);
+        return syncedCash.changed
+          ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+          : baseNext;
       });
       return { ok: true };
     },
@@ -2651,7 +2658,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   updatedAt: now,
                 },
               ];
-        return {
+        const baseNext: LedgerDatabase = {
           ...prev,
           updatedAt: now,
           returnLogs,
@@ -2664,6 +2671,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Return log (${entry.sourceType}) qty ${entry.quantity} on ${entry.date}.`,
           }),
         };
+        const syncedCash = reconcilePurchaseSalesCashEntry(entry.date, baseNext, now);
+        return syncedCash.changed
+          ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+          : baseNext;
       });
       return { ok: true };
     },
@@ -2676,15 +2687,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!target) return;
       mutateWithScopedUndo(
         'Deleted return entry',
-        (prev) => ({
-          ...prev,
-          updatedAt: new Date().toISOString(),
-          returnLogs: (prev.returnLogs ?? []).filter((r) => r.id !== returnId),
-        }),
-        (prev) => ({
-          ...prev,
-          returnLogs: mergeMissingById(prev.returnLogs ?? [], [target]),
-        }),
+        (prev) => {
+          const now = new Date().toISOString();
+          const baseNext: LedgerDatabase = {
+            ...prev,
+            updatedAt: now,
+            returnLogs: (prev.returnLogs ?? []).filter((r) => r.id !== returnId),
+          };
+          const syncedCash = reconcilePurchaseSalesCashEntry(target.date, baseNext, now);
+          return syncedCash.changed
+            ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+            : baseNext;
+        },
+        (prev) => {
+          const restored: LedgerDatabase = {
+            ...prev,
+            returnLogs: mergeMissingById(prev.returnLogs ?? [], [target]),
+          };
+          const syncedCash = reconcilePurchaseSalesCashEntry(target.date, restored);
+          return syncedCash.changed
+            ? { ...restored, cashEntries: syncedCash.cashEntries }
+            : restored;
+        },
         'warning'
       );
     },

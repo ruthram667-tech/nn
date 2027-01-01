@@ -834,12 +834,39 @@ export function computeAutoSuppliedQty(
   db: LedgerDatabase
 ): number {
   const empSuppliedQty = (db.employeeSupplies ?? [])
-    .filter((s) => s.date === date && s.publicationId === publicationId)
+    .filter((s) => !s.deletedAt && s.date === date && s.publicationId === publicationId)
     .reduce((sum, s) => sum + (s.quantity || 0), 0);
   if (empSuppliedQty > 0) return empSuppliedQty;
   return (db.supplies ?? [])
-    .filter((s) => s.date === date && s.publicationId === publicationId)
+    .filter((s) => !s.deletedAt && s.date === date && s.publicationId === publicationId)
     .reduce((sum, s) => sum + (s.quantity || 0), 0);
+}
+
+/**
+ * Auto-sum Balance copies for Purchase screen from total returns on `date` for `publicationId`:
+ * combines Supply Sheet employee returns (`db.employeeReturns`) + Returns screen logs (`db.returnLogs`),
+ * deduplicating overlapping `(employeeId)` tuples cleanly without double-counting.
+ */
+export function computeAutoBalanceQty(
+  date: string,
+  publicationId: string,
+  db: LedgerDatabase
+): number {
+  let total = 0;
+  const empIdsSeen = new Set<string>();
+  for (const er of db.employeeReturns ?? []) {
+    if (er.deletedAt || er.date !== date || er.publicationId !== publicationId) continue;
+    if ((er.quantity || 0) <= 0) continue;
+    empIdsSeen.add(er.employeeId);
+    total += er.quantity || 0;
+  }
+  for (const rl of db.returnLogs ?? []) {
+    if (rl.deletedAt || rl.date !== date || rl.publicationId !== publicationId) continue;
+    if ((rl.quantity || 0) <= 0) continue;
+    if (rl.sourceType === 'employee' && empIdsSeen.has(rl.sourceId)) continue;
+    total += rl.quantity || 0;
+  }
+  return total;
 }
 
 /**
@@ -870,10 +897,11 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
       entry?.suppliedOverride !== null && entry?.suppliedOverride !== undefined;
     const suppliedQty = isSuppliedEdited ? (entry!.suppliedOverride as number) : computedSuppliedQty;
 
-    const balanceQty =
-      entry?.balanceOverride !== null && entry?.balanceOverride !== undefined
-        ? (entry.balanceOverride as number)
-        : 0;
+    const computedBalanceQty = computeAutoBalanceQty(date, pub.id, db);
+
+    const isBalanceEdited =
+      entry?.balanceOverride !== null && entry?.balanceOverride !== undefined;
+    const balanceQty = isBalanceEdited ? (entry!.balanceOverride as number) : computedBalanceQty;
 
     const validation = validatePurchaseTally({ receivedQty, suppliedQty, balanceQty });
     const salesQty = validation.ok ? validation.salesQty : 0;
@@ -888,7 +916,9 @@ export function computePurchaseRows(date: string, db: LedgerDatabase): PurchaseR
       computedSuppliedQty,
       suppliedQty,
       isSuppliedEdited,
+      computedBalanceQty,
       balanceQty,
+      isBalanceEdited,
       salesQty,
       salesAmountPaise,
       isInvalid: !validation.ok,

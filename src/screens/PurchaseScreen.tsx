@@ -114,11 +114,14 @@ export const PurchaseScreen: React.FC = () => {
     const key = draftKey(pubId, field);
     setDrafts((prev) => ({ ...prev, [key]: raw }));
 
-    // Clearing Supplied resets to Employee Supply Sheet auto-sum
-    if (field === 'supplied' && raw.trim() === '') {
-      const res = setPurchaseSuppliedOverride(selectedDate, pubId, null);
+    // Clearing Supplied or Balance resets to auto-sum (Supplied <- Supply Sheet, Balance <- Returns)
+    if ((field === 'supplied' || field === 'balance') && raw.trim() === '') {
+      const res =
+        field === 'supplied'
+          ? setPurchaseSuppliedOverride(selectedDate, pubId, null)
+          : setPurchaseBalanceOverride(selectedDate, pubId, null);
       if (!res.ok) {
-        setRowErrors((prev) => ({ ...prev, [pubId]: res.error ?? 'Invalid supplied value.' }));
+        setRowErrors((prev) => ({ ...prev, [pubId]: res.error ?? `Invalid ${field} value.` }));
         return;
       }
       clearDraft(pubId, field);
@@ -174,6 +177,20 @@ export const PurchaseScreen: React.FC = () => {
       return;
     }
     clearDraft(pubId, 'supplied');
+    clearRowError(pubId);
+  };
+
+  const handleResetBalanceToAuto = (row: PurchaseRow) => {
+    const pubId = row.publication.id;
+    const res = setPurchaseBalanceOverride(selectedDate, pubId, null);
+    if (!res.ok) {
+      setRowErrors((prev) => ({
+        ...prev,
+        [pubId]: res.error ?? 'Cannot reset Balance while Supplied + Balance exceeds Received.',
+      }));
+      return;
+    }
+    clearDraft(pubId, 'balance');
     clearRowError(pubId);
   };
 
@@ -535,28 +552,55 @@ export const PurchaseScreen: React.FC = () => {
                           {row.isInvalid ? '—' : formatQty(row.salesQty)}
                         </td>
 
-                        {/* Balance (user-entered, defaults to 0) */}
+                        {/* Balance (auto-filled from Supply Sheet + Returns return total; manual override + Reset) */}
                         <td className="px-3 py-2 text-right">
-                          <input
-                            ref={(el) => setRef(rIdx, 3, el)}
-                            type="text"
-                            inputMode="numeric"
-                            aria-label={`${pubLabel(row.publication)} Balance`}
-                            value={displayValue(pubId, 'balance', row.balanceQty)}
-                            placeholder="0"
-                            onFocus={(e) => e.target.select()}
-                            onKeyDown={(e) => handleKeyDown(e, rIdx, 3)}
-                            onChange={(e) => handleFieldChange(row, 'balance', e.target.value)}
-                            onBlur={() => handleFieldBlur(pubId, 'balance')}
-                            className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] ${
-                              draftKey(pubId, 'balance') in drafts && rowErrors[pubId]
-                                ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
-                            }`}
-                          />
-                          <span className="print-only tabular-nums font-semibold">
-                            {formatQty(row.balanceQty)}
-                          </span>
+                          <div className="flex items-center justify-end gap-1.5">
+                            {row.isBalanceEdited && (
+                              <button
+                                type="button"
+                                onClick={() => handleResetBalanceToAuto(row)}
+                                title={`Reset to returns total (${row.computedBalanceQty})`}
+                                aria-label={`Reset ${pubLabel(row.publication)} Balance to auto`}
+                                className="no-print cursor-pointer text-[var(--accent-primary)] hover:opacity-80"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <input
+                              ref={(el) => setRef(rIdx, 3, el)}
+                              type="text"
+                              inputMode="numeric"
+                              aria-label={`${pubLabel(row.publication)} Balance`}
+                              value={displayValue(pubId, 'balance', row.balanceQty)}
+                              placeholder="0"
+                              onFocus={(e) => e.target.select()}
+                              onKeyDown={(e) => handleKeyDown(e, rIdx, 3)}
+                              onChange={(e) => handleFieldChange(row, 'balance', e.target.value)}
+                              onBlur={() => handleFieldBlur(pubId, 'balance')}
+                              className={`tabular-nums no-print w-24 rounded-lg border px-2.5 py-1.5 text-right text-base font-semibold focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)] ${
+                                draftKey(pubId, 'balance') in drafts && rowErrors[pubId]
+                                  ? 'border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                                  : row.isBalanceEdited
+                                  ? 'border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] text-[var(--ink-primary)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
+                              }`}
+                            />
+                            <span className="print-only tabular-nums font-semibold">
+                              {formatQty(row.balanceQty)}
+                            </span>
+                          </div>
+                          {row.isBalanceEdited && (
+                            <div className="no-print mt-1 flex items-center justify-end gap-1.5">
+                              <Badge tone="amber">{STRINGS.purchase.manual}</Badge>
+                              <button
+                                type="button"
+                                onClick={() => handleResetBalanceToAuto(row)}
+                                className="cursor-pointer text-xs font-semibold text-[var(--accent-primary)] underline"
+                              >
+                                Auto ({row.computedBalanceQty})
+                              </button>
+                            </div>
+                          )}
                         </td>
 
                         {/* Sales Amount (strictly Sales × Rate) */}
