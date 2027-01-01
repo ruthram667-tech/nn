@@ -1687,6 +1687,25 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     expect(cmp.totalPendingAmountPaise).toBe(2000); // Auto Expected ₹520 − Actual ₹500 = ₹20 Pending
     expect(cmp.totalDifferencePaise).toBe(-2000);
 
+    // Moving to next day (2026-12-02): Monday's ₹20 Pending automatically carries forward!
+    const nextDayCmp = computeEmployeeSupplySalesComparison('2026-12-02', 'pub-dt', db);
+    expect(nextDayCmp.byEmployeeId['emp-rudra'].prevPendingAmountPaise).toBe(2000);
+    expect(nextDayCmp.byEmployeeId['emp-rudra'].pendingAmountPaise).toBe(2000);
+    expect(nextDayCmp.totalPendingAmountPaise).toBe(2000);
+
+    // Paying ₹20 on next day settles carried Pending to ₹0
+    db.employeeSalesLogs.push({
+      id: 'esales-day2',
+      date: '2026-12-02',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      actualSalesPaise: 2000,
+      updatedAt: '',
+    });
+    const settledDay2 = computeEmployeeSupplySalesComparison('2026-12-02', 'pub-dt', db);
+    expect(settledDay2.byEmployeeId['emp-rudra'].pendingAmountPaise).toBe(0);
+    db.employeeSalesLogs = db.employeeSalesLogs.filter((l) => l.id !== 'esales-day2');
+
     // 2. Purchase Direct Sales -> Cash Book Income auto-sync (idempotent in-place update + continuous daily opening)
     db.settings.cashBookOpeningBalancePaise = 50000; // Base ₹500
     db.purchases.push({

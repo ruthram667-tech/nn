@@ -9,7 +9,6 @@ import {
 import {
   formatINR,
   formatQty,
-  lineTotalPaise,
   paiseToRupeesInput,
   rupeesToPaise,
 } from '../domain/money';
@@ -81,6 +80,15 @@ export const SupplySheetScreen: React.FC = () => {
         withDayActivity.add(l.employeeId);
       }
     }
+    // Also surface any employee carrying a prior-day pending amount
+    for (const pub of pubs) {
+      const cmp = computeEmployeeSupplySalesComparison(selectedDate, pub.id, db);
+      for (const [empId, row] of Object.entries(cmp.byEmployeeId)) {
+        if (row.pendingAmountPaise > 0 || row.prevPendingAmountPaise > 0) {
+          withDayActivity.add(empId);
+        }
+      }
+    }
 
     return [...(db.employees ?? [])]
       .filter((e) => !e.deletedAt && (e.active || withDayActivity.has(e.id)))
@@ -123,22 +131,6 @@ export const SupplySheetScreen: React.FC = () => {
     return map;
   }, [db.employeeReturns, selectedDate]);
 
-  const salesLogMap = useMemo(() => {
-    const map = new Map<string, { actual: number; pendingOverride: number | null }>();
-    for (const l of db.employeeSalesLogs ?? []) {
-      if (l.date === selectedDate && !l.deletedAt) {
-        map.set(`${l.employeeId}::${l.publicationId}`, {
-          actual: l.actualSalesPaise,
-          pendingOverride:
-            l.pendingAmountPaise !== null && l.pendingAmountPaise !== undefined
-              ? l.pendingAmountPaise
-              : null,
-        });
-      }
-    }
-    return map;
-  }, [db.employeeSalesLogs, selectedDate]);
-
   const sheetByPub = useMemo(() => {
     const map = new Map<
       string,
@@ -163,11 +155,13 @@ export const SupplySheetScreen: React.FC = () => {
     let supplied = 0;
     let returns = 0;
     let actualSalesPaise = 0;
+    let prevPendingAmountPaise = 0;
     let pendingAmountPaise = 0;
     for (const { sheet, comparison } of sheetByPub.values()) {
       supplied += sheet.totalSuppliedQty;
       returns += sheet.totalReturnQty;
       actualSalesPaise += comparison.totalActualSalesPaise;
+      prevPendingAmountPaise += comparison.totalPrevPendingAmountPaise;
       pendingAmountPaise += comparison.totalPendingAmountPaise;
     }
     return {
@@ -175,6 +169,7 @@ export const SupplySheetScreen: React.FC = () => {
       returns,
       net: supplied - returns,
       actualSalesPaise,
+      prevPendingAmountPaise,
       pendingAmountPaise,
     };
   }, [sheetByPub]);
@@ -476,21 +471,13 @@ export const SupplySheetScreen: React.FC = () => {
                   const empNet = empSupplied - empReturns;
 
                   let empActualSalesPaise = 0;
+                  let empPrevPendingPaise = 0;
                   let empPendingPaise = 0;
                   for (const pub of pubs) {
-                    const sup = supplyMap.get(`${emp.id}::${pub.id}`) ?? 0;
-                    const ret = returnMap.get(`${emp.id}::${pub.id}`) ?? 0;
-                    const net = Math.max(0, sup - ret);
-                    const rate = rateByPub.get(pub.id) ?? 0;
-                    const expectedPaise = lineTotalPaise(net, rate);
-                    const log = salesLogMap.get(`${emp.id}::${pub.id}`);
-                    const actual = log?.actual ?? 0;
-                    const pending =
-                      log && log.pendingOverride !== null
-                        ? log.pendingOverride
-                        : Math.max(0, expectedPaise - actual);
-                    empActualSalesPaise += actual;
-                    empPendingPaise += pending;
+                    const rowCmp = sheetByPub.get(pub.id)?.comparison.byEmployeeId[emp.id];
+                    empActualSalesPaise += rowCmp?.actualSalesAmountPaise ?? 0;
+                    empPrevPendingPaise += rowCmp?.prevPendingAmountPaise ?? 0;
+                    empPendingPaise += rowCmp?.pendingAmountPaise ?? 0;
                   }
 
                   return (
@@ -568,6 +555,11 @@ export const SupplySheetScreen: React.FC = () => {
                               )}
                               <div className="mt-1.5 flex flex-wrap gap-1">
                                 <Badge tone="in">Net: {formatQty(empNet)}</Badge>
+                                {empPrevPendingPaise > 0 && (
+                                  <Badge tone="amber">
+                                    Prev: {formatINR(empPrevPendingPaise)}
+                                  </Badge>
+                                )}
                                 <Badge tone={empPendingPaise > 0 ? 'due' : 'in'}>
                                   {empPendingPaise > 0
                                     ? `Pending: ${formatINR(empPendingPaise)}`
@@ -692,7 +684,8 @@ export const SupplySheetScreen: React.FC = () => {
 
                         {pubs.map((pub, cIdx) => {
                           const amtKey = `amt::${emp.id}::${pub.id}`;
-                          const actualPaise = salesLogMap.get(`${emp.id}::${pub.id}`)?.actual ?? 0;
+                          const rowCmp = sheetByPub.get(pub.id)?.comparison.byEmployeeId[emp.id];
+                          const actualPaise = rowCmp?.actualSalesAmountPaise ?? 0;
                           const display =
                             amtKey in salesDrafts
                               ? salesDrafts[amtKey]
@@ -740,7 +733,7 @@ export const SupplySheetScreen: React.FC = () => {
                         </td>
                       </tr>
 
-                      {/* 4. Pending Amount Row (directly below Sales Amount — editable; auto = Expected - Sales Amt) */}
+                      {/* 4. Pending Amount Row (directly below Sales Amount — carries prior day pending forward!) */}
                       <tr className="border-t border-dotted border-[var(--border-ledger)] bg-[var(--status-due-bg)]/35">
                         <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-[11px] font-bold uppercase tracking-wide text-[var(--accent-due)]">
                           Pending Amt (₹)
@@ -748,17 +741,12 @@ export const SupplySheetScreen: React.FC = () => {
 
                         {pubs.map((pub, cIdx) => {
                           const pendKey = `pend::${emp.id}::${pub.id}`;
-                          const supVal = supplyMap.get(`${emp.id}::${pub.id}`) ?? 0;
-                          const retVal = returnMap.get(`${emp.id}::${pub.id}`) ?? 0;
-                          const rate = rateByPub.get(pub.id) ?? 0;
-                          const expectedPaise = lineTotalPaise(Math.max(0, supVal - retVal), rate);
-                          const log = salesLogMap.get(`${emp.id}::${pub.id}`);
-                          const actualPaise = log?.actual ?? 0;
-                          const hasManualOverride =
-                            log !== undefined && log.pendingOverride !== null;
-                          const effectivePendingPaise = hasManualOverride
-                            ? log!.pendingOverride!
-                            : Math.max(0, expectedPaise - actualPaise);
+                          const rowCmp = sheetByPub.get(pub.id)?.comparison.byEmployeeId[emp.id];
+                          const prevPendingPaise = rowCmp?.prevPendingAmountPaise ?? 0;
+                          const expectedPaise = rowCmp?.fixedSalesAmountPaise ?? 0;
+                          const actualPaise = rowCmp?.actualSalesAmountPaise ?? 0;
+                          const hasManualOverride = rowCmp?.isPendingEdited ?? false;
+                          const effectivePendingPaise = rowCmp?.pendingAmountPaise ?? 0;
                           const display =
                             pendKey in pendingDrafts
                               ? pendingDrafts[pendKey]
@@ -782,8 +770,8 @@ export const SupplySheetScreen: React.FC = () => {
                                 placeholder="₹0"
                                 title={
                                   hasManualOverride
-                                    ? 'Manual Pending Amount (clear to auto-calculate Expected − Sales)'
-                                    : `Auto Pending: Expected ${formatINR(expectedPaise)} − Sales ${formatINR(actualPaise)}`
+                                    ? 'Manual Pending Amount (clear to auto-calculate Prev + Expected − Sales)'
+                                    : `Prev ${formatINR(prevPendingPaise)} + Expected ${formatINR(expectedPaise)} − Sales ${formatINR(actualPaise)}`
                                 }
                                 aria-label={`${emp.name} ${pubLabel(pub)} pending amount`}
                                 onFocus={(e) => e.target.select()}
@@ -812,6 +800,11 @@ export const SupplySheetScreen: React.FC = () => {
                                     : 'border-[var(--border-ledger)]/70 bg-[var(--bg-surface)] text-[var(--accent-due)]'
                                 } focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]`}
                               />
+                              {prevPendingPaise > 0 && (
+                                <div className="tabular-nums mt-0.5 text-right text-[10px] font-semibold text-[var(--ink-muted)]">
+                                  Prev {formatINR(prevPendingPaise)}
+                                </div>
+                              )}
                               <span className="print-only tabular-nums text-xs text-[var(--accent-due)]">
                                 {effectivePendingPaise > 0 ? formatINR(effectivePendingPaise) : ''}
                               </span>
@@ -922,6 +915,11 @@ export const SupplySheetScreen: React.FC = () => {
                     className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--status-due-bg)] px-3 py-2"
                   >
                     Pending Amount
+                    {footerTotals.prevPendingAmountPaise > 0 && (
+                      <div className="text-[11px] font-medium">
+                        (Incl. Prev Day: {formatINR(footerTotals.prevPendingAmountPaise)})
+                      </div>
+                    )}
                   </td>
                   {pubs.map((pub) => (
                     <td

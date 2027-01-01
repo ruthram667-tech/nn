@@ -2017,6 +2017,7 @@ export function matchCustomersForEmployee(
 
 export interface EmployeeSalesComparisonRow {
   employeeId: string;
+  prevPendingAmountPaise: Paise;
   fixedSalesAmountPaise: Paise;
   actualSalesAmountPaise: Paise;
   pendingAmountPaise: Paise;
@@ -2027,19 +2028,76 @@ export interface EmployeeSalesComparisonRow {
 
 export interface EmployeeSalesComparisonSummary {
   byEmployeeId: Record<string, EmployeeSalesComparisonRow>;
+  totalPrevPendingAmountPaise: Paise;
   totalFixedSalesPaise: Paise;
   totalActualSalesPaise: Paise;
   totalPendingAmountPaise: Paise;
   totalDifferencePaise: Paise;
 }
 
-/** Compare expected daily Sales (Sales × rate) vs actual cash handed over, plus Pending Amount. */
+/**
+ * Compare expected daily Sales (Sales × rate) vs actual cash handed over on `date`,
+ * rolling cumulative Pending Amount forward day-by-day from prior dates (`d < date`)
+ * so e.g. ₹30 pending on Monday automatically carries forward and displays on Tuesday.
+ */
 export function computeEmployeeSupplySalesComparison(
   date: string,
   publicationId: string,
   db: LedgerDatabase
 ): EmployeeSalesComparisonSummary {
   const sheet = computeEmployeeSupplySheet(date, publicationId, db);
+
+  // Collect & roll forward prior dates (< date) for this publication
+  const priorDatesSet = new Set<string>();
+  const priorSupByDateEmp = new Map<string, number>();
+  const priorRetByDateEmp = new Map<string, number>();
+  const priorLogByDateEmp = new Map<string, EmployeeSalesEntry>();
+  const priorEmpIds = new Set<string>();
+
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.deletedAt || s.publicationId !== publicationId || s.date >= date) continue;
+    priorDatesSet.add(s.date);
+    priorEmpIds.add(s.employeeId);
+    const k = `${s.date}|${s.employeeId}`;
+    priorSupByDateEmp.set(k, (priorSupByDateEmp.get(k) ?? 0) + (s.quantity || 0));
+  }
+  for (const r of db.employeeReturns ?? []) {
+    if (r.deletedAt || r.publicationId !== publicationId || r.date >= date) continue;
+    priorDatesSet.add(r.date);
+    priorEmpIds.add(r.employeeId);
+    const k = `${r.date}|${r.employeeId}`;
+    priorRetByDateEmp.set(k, (priorRetByDateEmp.get(k) ?? 0) + (r.quantity || 0));
+  }
+  for (const l of db.employeeSalesLogs ?? []) {
+    if (l.deletedAt || l.publicationId !== publicationId || l.date >= date) continue;
+    priorDatesSet.add(l.date);
+    priorEmpIds.add(l.employeeId);
+    priorLogByDateEmp.set(`${l.date}|${l.employeeId}`, l);
+  }
+
+  const runningPendingByEmp = new Map<string, Paise>();
+  for (const d of [...priorDatesSet].sort()) {
+    const { rule: priorRule } = resolveRateRule(publicationId, d, db.rateRules);
+    const priorRate = priorRule?.ratePaise ?? 0;
+    for (const empId of priorEmpIds) {
+      const k = `${d}|${empId}`;
+      const sup = priorSupByDateEmp.get(k) ?? 0;
+      const ret = priorRetByDateEmp.get(k) ?? 0;
+      const log = priorLogByDateEmp.get(k);
+      if (sup === 0 && ret === 0 && !log) continue;
+
+      const prev = runningPendingByEmp.get(empId) ?? 0;
+      const daySalesQty = Math.max(0, sup - ret);
+      const dayFixed = lineTotalPaise(daySalesQty, priorRate);
+      const dayActual = log ? Math.max(0, log.actualSalesPaise) : 0;
+      const nextPending =
+        log?.pendingAmountPaise !== null && log?.pendingAmountPaise !== undefined
+          ? Math.max(0, log.pendingAmountPaise)
+          : Math.max(0, prev + dayFixed - dayActual);
+      runningPendingByEmp.set(empId, nextPending);
+    }
+  }
+
   const actualByEmp = new Map<string, EmployeeSalesEntry>();
   for (const log of db.employeeSalesLogs ?? []) {
     if (log.date === date && log.publicationId === publicationId && !log.deletedAt) {
@@ -2048,12 +2106,14 @@ export function computeEmployeeSupplySalesComparison(
   }
 
   const byEmployeeId: Record<string, EmployeeSalesComparisonRow> = {};
+  let totalPrevPendingAmountPaise = 0;
   let totalFixedSalesPaise = 0;
   let totalActualSalesPaise = 0;
   let totalPendingAmountPaise = 0;
 
   if (sheet) {
     for (const row of sheet.rows) {
+      const prevPendingAmountPaise = runningPendingByEmp.get(row.employee.id) ?? 0;
       const fixedSalesAmountPaise = lineTotalPaise(row.salesQty, sheet.ratePaise);
       const log = actualByEmp.get(row.employee.id);
       const hasActualEntry = Boolean(log);
@@ -2062,12 +2122,14 @@ export function computeEmployeeSupplySalesComparison(
         log?.pendingAmountPaise !== null && log?.pendingAmountPaise !== undefined;
       const pendingAmountPaise = isPendingEdited
         ? Math.max(0, log!.pendingAmountPaise!)
-        : Math.max(0, fixedSalesAmountPaise - actualSalesAmountPaise);
+        : Math.max(0, prevPendingAmountPaise + fixedSalesAmountPaise - actualSalesAmountPaise);
+      totalPrevPendingAmountPaise += prevPendingAmountPaise;
       totalFixedSalesPaise += fixedSalesAmountPaise;
       totalActualSalesPaise += actualSalesAmountPaise;
       totalPendingAmountPaise += pendingAmountPaise;
       byEmployeeId[row.employee.id] = {
         employeeId: row.employee.id,
+        prevPendingAmountPaise,
         fixedSalesAmountPaise,
         actualSalesAmountPaise,
         pendingAmountPaise,
@@ -2080,6 +2142,7 @@ export function computeEmployeeSupplySalesComparison(
 
   return {
     byEmployeeId,
+    totalPrevPendingAmountPaise,
     totalFixedSalesPaise,
     totalActualSalesPaise,
     totalPendingAmountPaise,
