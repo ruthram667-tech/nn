@@ -242,6 +242,10 @@ export function toRemoteRow(
         employee_id: String(localRow.employeeId),
         publication_id: String(localRow.publicationId),
         actual_sales_paise: toInt(localRow.actualSalesPaise, 0),
+        pending_amount_paise:
+          localRow.pendingAmountPaise === null || localRow.pendingAmountPaise === undefined
+            ? null
+            : toInt(localRow.pendingAmountPaise, 0),
         note: toNullableStr(localRow.note),
       };
     case 'attendance':
@@ -562,6 +566,10 @@ export function fromRemoteRow(
         employeeId: String(remoteRow.employee_id),
         publicationId: String(remoteRow.publication_id),
         actualSalesPaise: toInt(remoteRow.actual_sales_paise, 0),
+        pendingAmountPaise:
+          remoteRow.pending_amount_paise === null || remoteRow.pending_amount_paise === undefined
+            ? null
+            : toInt(remoteRow.pending_amount_paise, 0),
         note: toOptStr(remoteRow.note),
       };
     case 'attendance':

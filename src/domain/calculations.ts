@@ -1989,6 +1989,8 @@ export interface EmployeeSalesComparisonRow {
   employeeId: string;
   fixedSalesAmountPaise: Paise;
   actualSalesAmountPaise: Paise;
+  pendingAmountPaise: Paise;
+  isPendingEdited: boolean;
   hasActualEntry: boolean;
   differencePaise: Paise;
 }
@@ -1997,10 +1999,11 @@ export interface EmployeeSalesComparisonSummary {
   byEmployeeId: Record<string, EmployeeSalesComparisonRow>;
   totalFixedSalesPaise: Paise;
   totalActualSalesPaise: Paise;
+  totalPendingAmountPaise: Paise;
   totalDifferencePaise: Paise;
 }
 
-/** Compare expected daily Fixed Sales Amount (Sales × selling rate) vs actual cash handed over. */
+/** Compare expected daily Sales (Sales × rate) vs actual cash handed over, plus Pending Amount. */
 export function computeEmployeeSupplySalesComparison(
   date: string,
   publicationId: string,
@@ -2017,6 +2020,7 @@ export function computeEmployeeSupplySalesComparison(
   const byEmployeeId: Record<string, EmployeeSalesComparisonRow> = {};
   let totalFixedSalesPaise = 0;
   let totalActualSalesPaise = 0;
+  let totalPendingAmountPaise = 0;
 
   if (sheet) {
     for (const row of sheet.rows) {
@@ -2024,12 +2028,20 @@ export function computeEmployeeSupplySalesComparison(
       const log = actualByEmp.get(row.employee.id);
       const hasActualEntry = Boolean(log);
       const actualSalesAmountPaise = log ? Math.max(0, log.actualSalesPaise) : 0;
+      const isPendingEdited =
+        log?.pendingAmountPaise !== null && log?.pendingAmountPaise !== undefined;
+      const pendingAmountPaise = isPendingEdited
+        ? Math.max(0, log!.pendingAmountPaise!)
+        : Math.max(0, fixedSalesAmountPaise - actualSalesAmountPaise);
       totalFixedSalesPaise += fixedSalesAmountPaise;
       totalActualSalesPaise += actualSalesAmountPaise;
+      totalPendingAmountPaise += pendingAmountPaise;
       byEmployeeId[row.employee.id] = {
         employeeId: row.employee.id,
         fixedSalesAmountPaise,
         actualSalesAmountPaise,
+        pendingAmountPaise,
+        isPendingEdited,
         hasActualEntry,
         differencePaise: actualSalesAmountPaise - fixedSalesAmountPaise,
       };
@@ -2040,6 +2052,7 @@ export function computeEmployeeSupplySalesComparison(
     byEmployeeId,
     totalFixedSalesPaise,
     totalActualSalesPaise,
+    totalPendingAmountPaise,
     totalDifferencePaise: totalActualSalesPaise - totalFixedSalesPaise,
   };
 }
@@ -2507,9 +2520,14 @@ export interface StandaloneReturnRow {
   entry: ReturnLogEntry;
   sourceName: string;
   publicationName: string;
+  isFromSupplySheet: boolean;
 }
 
-/** Resolve standalone ReturnLogEntry rows with readable Employee/Party and Newspaper labels. */
+/**
+ * Resolve Returns screen rows combining:
+ *   1. Manual Bulk Party returns (`db.returnLogs`)
+ *   2. Live Employee returns entered on Supply Sheet (`db.employeeReturns`)
+ */
 export function buildStandaloneReturnRows(
   date: string | null,
   sourceFilter: ReturnSourceType | 'all',
@@ -2519,22 +2537,287 @@ export function buildStandaloneReturnRows(
   const partyMap = new Map((db.commissionParties ?? []).map((p) => [p.id, p]));
   const pubMap = new Map(db.publications.map((p) => [p.id, p]));
 
-  return (db.returnLogs ?? [])
-    .filter((r) => {
-      if (r.deletedAt) return false;
-      if (date && r.date !== date) return false;
-      if (sourceFilter !== 'all' && r.sourceType !== sourceFilter) return false;
-      return true;
-    })
-    .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt))
-    .map((entry) => {
+  const combined = new Map<string, { entry: ReturnLogEntry; isFromSupplySheet: boolean }>();
+
+  // 1. Standalone manual logs (Bulk Parties + any legacy returnLogs)
+  for (const r of db.returnLogs ?? []) {
+    if (r.deletedAt || r.quantity <= 0) continue;
+    if (date && r.date !== date) continue;
+    if (sourceFilter !== 'all' && r.sourceType !== sourceFilter) continue;
+    const key = `${r.date}|${r.sourceType}|${r.sourceId}|${r.publicationId}`;
+    combined.set(key, { entry: r, isFromSupplySheet: false });
+  }
+
+  // 2. Live Employee returns from Supply Sheet (`db.employeeReturns`)
+  if (sourceFilter === 'all' || sourceFilter === 'employee') {
+    for (const er of db.employeeReturns ?? []) {
+      if (er.deletedAt || er.quantity <= 0) continue;
+      if (date && er.date !== date) continue;
+      const key = `${er.date}|employee|${er.employeeId}|${er.publicationId}`;
+      combined.set(key, {
+        entry: {
+          id: er.id,
+          date: er.date,
+          sourceType: 'employee',
+          sourceId: er.employeeId,
+          publicationId: er.publicationId,
+          quantity: er.quantity,
+          notes: 'Synced from Supply Sheet',
+          updatedAt: er.updatedAt,
+        },
+        isFromSupplySheet: true,
+      });
+    }
+  }
+
+  return [...combined.values()]
+    .sort(
+      (a, b) =>
+        b.entry.date.localeCompare(a.entry.date) ||
+        b.entry.updatedAt.localeCompare(a.entry.updatedAt)
+    )
+    .map(({ entry, isFromSupplySheet }) => {
       const sourceName =
         entry.sourceType === 'party'
           ? partyMap.get(entry.sourceId)?.name ?? entry.sourceId
           : empMap.get(entry.sourceId)?.name ?? entry.sourceId;
       const pub = pubMap.get(entry.publicationId);
       const publicationName = pub ? pub.nameEn?.trim() || pub.nameTa?.trim() || pub.id : entry.publicationId;
-      return { entry, sourceName, publicationName };
+      return { entry, sourceName, publicationName, isFromSupplySheet };
     });
 }
+
+export interface PurchaseBillReportRow {
+  publication: Publication;
+  unitPurchaseRatePaise: Paise;
+  unitSellingRatePaise: Paise;
+  receivedQty: number;
+  purchaseBillAmountPaise: Paise;
+  suppliedQty: number;
+  directSalesQty: number;
+  balanceQty: number;
+  directSalesAmountPaise: Paise;
+}
+
+export interface PurchaseBillReport {
+  fromDate: string;
+  toDate: string;
+  rows: PurchaseBillReportRow[];
+  totalReceivedQty: number;
+  totalPurchaseBillAmountPaise: Paise;
+  totalSuppliedQty: number;
+  totalDirectSalesQty: number;
+  totalBalanceQty: number;
+  totalDirectSalesAmountPaise: Paise;
+}
+
+/**
+ * Compute paper-by-paper Purchase Bill report over [fromDate, toDate]
+ * showing received copies, buy rate, total Purchase Bill Amount per newspaper,
+ * plus supplied, direct sales, balance, and direct sales revenue.
+ */
+export function computePurchaseBillReport(
+  fromDate: string,
+  toDate: string,
+  db: LedgerDatabase
+): PurchaseBillReport {
+  const pubMap = new Map(db.publications.map((p) => [p.id, p]));
+  const buckets = new Map<string, PurchaseBillReportRow>();
+
+  const ensureBucket = (pub: Publication): PurchaseBillReportRow => {
+    let b = buckets.get(pub.id);
+    if (!b) {
+      const { rule } = resolveRateRule(pub.id, toDate, db.rateRules);
+      const unitPurchase = rule?.purchaseRatePaise ?? rule?.ratePaise ?? 0;
+      const unitSell = rule?.ratePaise ?? 0;
+      b = {
+        publication: pub,
+        unitPurchaseRatePaise: unitPurchase,
+        unitSellingRatePaise: unitSell,
+        receivedQty: 0,
+        purchaseBillAmountPaise: 0,
+        suppliedQty: 0,
+        directSalesQty: 0,
+        balanceQty: 0,
+        directSalesAmountPaise: 0,
+      };
+      buckets.set(pub.id, b);
+    }
+    return b;
+  };
+
+  for (const pub of db.publications) {
+    if (pub.active && !pub.deletedAt) ensureBucket(pub);
+  }
+
+  const datesInRange = new Set<string>();
+  for (const p of db.purchases) {
+    if (p.deletedAt || p.date < fromDate || p.date > toDate) continue;
+    datesInRange.add(p.date);
+    const pub = pubMap.get(p.publicationId);
+    if (!pub) continue;
+    const b = ensureBucket(pub);
+    const { rule } = resolveRateRule(pub.id, p.date, db.rateRules);
+    const unitPurchase = rule?.purchaseRatePaise ?? rule?.ratePaise ?? 0;
+    const unitSell = rule?.ratePaise ?? 0;
+    if (unitPurchase > 0) b.unitPurchaseRatePaise = unitPurchase;
+    if (unitSell > 0) b.unitSellingRatePaise = unitSell;
+    b.purchaseBillAmountPaise += lineTotalPaise(p.quantity || 0, unitPurchase);
+  }
+
+  for (const d of [...datesInRange].sort()) {
+    for (const row of computePurchaseRows(d, db)) {
+      const b = ensureBucket(row.publication);
+      b.receivedQty += row.receivedQty;
+      b.suppliedQty += row.suppliedQty;
+      b.directSalesQty += row.salesQty;
+      b.balanceQty += row.balanceQty;
+      b.directSalesAmountPaise += row.salesAmountPaise;
+    }
+  }
+
+  const rows = [...buckets.values()].sort(
+    (a, b) => a.publication.sortOrder - b.publication.sortOrder
+  );
+
+  return {
+    fromDate,
+    toDate,
+    rows,
+    totalReceivedQty: rows.reduce((s, r) => s + r.receivedQty, 0),
+    totalPurchaseBillAmountPaise: rows.reduce((s, r) => s + r.purchaseBillAmountPaise, 0),
+    totalSuppliedQty: rows.reduce((s, r) => s + r.suppliedQty, 0),
+    totalDirectSalesQty: rows.reduce((s, r) => s + r.directSalesQty, 0),
+    totalBalanceQty: rows.reduce((s, r) => s + r.balanceQty, 0),
+    totalDirectSalesAmountPaise: rows.reduce((s, r) => s + r.directSalesAmountPaise, 0),
+  };
+}
+
+export interface DailySummarySupplyRow {
+  employee: Employee;
+  suppliedQty: number;
+  salesQty: number;
+  returnQty: number;
+  netQty: number;
+  expectedSalesPaise: Paise;
+  actualSalesPaise: Paise;
+  pendingAmountPaise: Paise;
+}
+
+export interface DailySummaryReport {
+  date: string;
+  purchaseBill: PurchaseBillReport;
+  supplyRows: DailySummarySupplyRow[];
+  totalSuppliedQty: number;
+  totalSupplySalesQty: number;
+  totalSupplyReturnQty: number;
+  totalSupplyNetQty: number;
+  totalExpectedSalesPaise: Paise;
+  totalActualSalesPaise: Paise;
+  totalPendingAmountPaise: Paise;
+  partySupplyQty: number;
+  returns: StandaloneReturnRow[];
+  totalReturnedQty: number;
+  cashBook: {
+    openingBalancePaise: Paise;
+    incomeEntries: CashBookEntry[];
+    expenseEntries: CashBookEntry[];
+    totalIncomePaise: Paise;
+    totalExpensePaise: Paise;
+    closingBalancePaise: Paise;
+  };
+  payments: PaymentEntry[];
+  totalPaymentsPaise: Paise;
+}
+
+/**
+ * Compute complete all-in-one Daily Summary Report combining Purchase Bill,
+ * Supply Sheet (copies + Sales/Pending amount), Cash Book Income/Expense, Returns,
+ * and Customer Collections for `date`.
+ */
+export function computeDailySummaryReport(
+  date: string,
+  db: LedgerDatabase
+): DailySummaryReport {
+  const purchaseBill = computePurchaseBillReport(date, date, db);
+  const dailySupply = computeEmployeeDailySupplyReport(date, db);
+
+  const expectedByEmp = new Map<string, Paise>();
+  const actualByEmp = new Map<string, Paise>();
+  const pendingByEmp = new Map<string, Paise>();
+
+  for (const pub of db.publications) {
+    if (pub.deletedAt) continue;
+    const cmp = computeEmployeeSupplySalesComparison(date, pub.id, db);
+    for (const [empId, row] of Object.entries(cmp.byEmployeeId)) {
+      expectedByEmp.set(empId, (expectedByEmp.get(empId) ?? 0) + row.fixedSalesAmountPaise);
+      actualByEmp.set(empId, (actualByEmp.get(empId) ?? 0) + row.actualSalesAmountPaise);
+      pendingByEmp.set(empId, (pendingByEmp.get(empId) ?? 0) + row.pendingAmountPaise);
+    }
+  }
+
+  const supplyRows: DailySummarySupplyRow[] = dailySupply.rows.map((r) => ({
+    employee: r.employee,
+    suppliedQty: r.suppliedQty,
+    salesQty: r.salesQty,
+    returnQty: r.returnQty,
+    netQty: r.netQty,
+    expectedSalesPaise: expectedByEmp.get(r.employee.id) ?? 0,
+    actualSalesPaise: actualByEmp.get(r.employee.id) ?? 0,
+    pendingAmountPaise: pendingByEmp.get(r.employee.id) ?? 0,
+  }));
+
+  const partySupplyQty = (db.partySupplies ?? [])
+    .filter((s) => !s.deletedAt && s.date === date)
+    .reduce((sum, s) => sum + (s.quantity || 0), 0);
+
+  const returns = buildStandaloneReturnRows(date, 'all', db);
+  const totalReturnedQty = returns.reduce((sum, r) => sum + (r.entry.quantity || 0), 0);
+
+  const openingBalancePaise = computeCashBookOpeningForDate(
+    date,
+    db.settings.cashBookOpeningBalancePaise,
+    db.cashEntries
+  );
+  const dayCash = db.cashEntries
+    .filter((c) => !c.deletedAt && c.date === date)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const incomeEntries = dayCash.filter((c) => c.type === 'income');
+  const expenseEntries = dayCash.filter((c) => c.type === 'expense');
+  const totalIncomePaise = incomeEntries.reduce((s, c) => s + (c.amountPaise || 0), 0);
+  const totalExpensePaise = expenseEntries.reduce((s, c) => s + (c.amountPaise || 0), 0);
+  const closingBalancePaise = openingBalancePaise + totalIncomePaise - totalExpensePaise;
+
+  const payments = db.payments
+    .filter((p) => !p.deletedAt && p.date === date)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const totalPaymentsPaise = payments.reduce((s, p) => s + (p.amountPaise || 0), 0);
+
+  return {
+    date,
+    purchaseBill,
+    supplyRows,
+    totalSuppliedQty: dailySupply.totalSuppliedQty,
+    totalSupplySalesQty: dailySupply.totalSalesQty,
+    totalSupplyReturnQty: dailySupply.totalReturnQty,
+    totalSupplyNetQty: dailySupply.totalNetQty,
+    totalExpectedSalesPaise: supplyRows.reduce((s, r) => s + r.expectedSalesPaise, 0),
+    totalActualSalesPaise: supplyRows.reduce((s, r) => s + r.actualSalesPaise, 0),
+    totalPendingAmountPaise: supplyRows.reduce((s, r) => s + r.pendingAmountPaise, 0),
+    partySupplyQty,
+    returns,
+    totalReturnedQty,
+    cashBook: {
+      openingBalancePaise,
+      incomeEntries,
+      expenseEntries,
+      totalIncomePaise,
+      totalExpensePaise,
+      closingBalancePaise,
+    },
+    payments,
+    totalPaymentsPaise,
+  };
+}
+
 

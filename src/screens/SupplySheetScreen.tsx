@@ -27,6 +27,7 @@ export const SupplySheetScreen: React.FC = () => {
     setEmployeeSupplyQty,
     setEmployeeReturnQty,
     setEmployeeActualSales,
+    setEmployeePendingAmount,
     addEmployeeByName,
     upsertEmployee,
     deleteEmployee,
@@ -39,13 +40,17 @@ export const SupplySheetScreen: React.FC = () => {
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
   const [editNameValue, setEditNameValue] = useState('');
+  const [retDrafts, setRetDrafts] = useState<Record<string, string>>({});
   const [salesDrafts, setSalesDrafts] = useState<Record<string, string>>({});
+  const [pendingDrafts, setPendingDrafts] = useState<Record<string, string>>({});
   const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
   const addInputRef = useRef<HTMLInputElement | null>(null);
   const cellRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
 
   useEffect(() => {
+    setRetDrafts({});
     setSalesDrafts({});
+    setPendingDrafts({});
     setCellErrors({});
   }, [selectedDate]);
 
@@ -68,7 +73,13 @@ export const SupplySheetScreen: React.FC = () => {
       if (r.date === selectedDate && !r.deletedAt && r.quantity > 0) withDayActivity.add(r.employeeId);
     }
     for (const l of db.employeeSalesLogs ?? []) {
-      if (l.date === selectedDate && !l.deletedAt && l.actualSalesPaise > 0) withDayActivity.add(l.employeeId);
+      if (
+        l.date === selectedDate &&
+        !l.deletedAt &&
+        (l.actualSalesPaise > 0 || (l.pendingAmountPaise ?? 0) > 0)
+      ) {
+        withDayActivity.add(l.employeeId);
+      }
     }
 
     return [...(db.employees ?? [])]
@@ -112,17 +123,22 @@ export const SupplySheetScreen: React.FC = () => {
     return map;
   }, [db.employeeReturns, selectedDate]);
 
-  const actualSalesMap = useMemo(() => {
-    const map = new Map<string, number>();
+  const salesLogMap = useMemo(() => {
+    const map = new Map<string, { actual: number; pendingOverride: number | null }>();
     for (const l of db.employeeSalesLogs ?? []) {
       if (l.date === selectedDate && !l.deletedAt) {
-        map.set(`${l.employeeId}::${l.publicationId}`, l.actualSalesPaise);
+        map.set(`${l.employeeId}::${l.publicationId}`, {
+          actual: l.actualSalesPaise,
+          pendingOverride:
+            l.pendingAmountPaise !== null && l.pendingAmountPaise !== undefined
+              ? l.pendingAmountPaise
+              : null,
+        });
       }
     }
     return map;
   }, [db.employeeSalesLogs, selectedDate]);
 
-  // Reuse pure Phase 4 + Schema v6 per-newspaper summaries & comparison for footer
   const sheetByPub = useMemo(() => {
     const map = new Map<
       string,
@@ -147,24 +163,22 @@ export const SupplySheetScreen: React.FC = () => {
     let supplied = 0;
     let returns = 0;
     let actualSalesPaise = 0;
-    let fixedSalesPaise = 0;
+    let pendingAmountPaise = 0;
     for (const { sheet, comparison } of sheetByPub.values()) {
       supplied += sheet.totalSuppliedQty;
       returns += sheet.totalReturnQty;
       actualSalesPaise += comparison.totalActualSalesPaise;
-      fixedSalesPaise += sheet.salesAmountPaise;
+      pendingAmountPaise += comparison.totalPendingAmountPaise;
     }
     return {
       supplied,
       returns,
       net: supplied - returns,
       actualSalesPaise,
-      fixedSalesPaise,
-      diffPaise: actualSalesPaise - fixedSalesPaise,
+      pendingAmountPaise,
     };
   }, [sheetByPub]);
 
-  // Inactive employee names suggested for quick reactivation / re-add
   const inactiveEmployeeSuggestions = useMemo(() => {
     const needle = newEmployeeName.trim().toLowerCase();
     return (db.employees ?? [])
@@ -174,14 +188,15 @@ export const SupplySheetScreen: React.FC = () => {
       .slice(0, 8);
   }, [db.employees, newEmployeeName]);
 
-  // 3 editable grid rows per employee: 0 = sup, 1 = ret, 2 = actualSales
-  const totalGridRows = employees.length * 3;
+  // All 4 rows per employee are keyboard-navigable & editable: 0 = sup, 1 = ret, 2 = amt, 3 = pend
+  const totalGridRows = employees.length * 4;
 
   const focusCell = (rowIdx: number, colIdx: number) => {
     if (rowIdx < 0 || rowIdx >= totalGridRows || colIdx < 0 || colIdx >= pubs.length) return;
-    const emp = employees[Math.floor(rowIdx / 3)];
-    const slot = rowIdx % 3;
-    const kind = slot === 0 ? 'sup' : slot === 1 ? 'ret' : 'amt';
+    const emp = employees[Math.floor(rowIdx / 4)];
+    const slot = rowIdx % 4;
+    const kind =
+      slot === 0 ? 'sup' : slot === 1 ? 'ret' : slot === 2 ? 'amt' : 'pend';
     const el = cellRefs.current.get(`${kind}::${emp.id}::${pubs[colIdx].id}`);
     if (el) {
       el.focus();
@@ -282,8 +297,9 @@ export const SupplySheetScreen: React.FC = () => {
 
   const handleReturnChange = (empId: string, pubId: string, raw: string) => {
     const key = `ret::${empId}::${pubId}`;
-    const qty = raw === '' ? 0 : parseInt(raw, 10);
-    if (raw !== '' && (Number.isNaN(qty) || qty < 0)) {
+    setRetDrafts((prev) => ({ ...prev, [key]: raw }));
+    const qty = raw.trim() === '' ? 0 : parseInt(raw, 10);
+    if (raw.trim() !== '' && (!/^\d+$/.test(raw.trim()) || Number.isNaN(qty) || qty < 0)) {
       setCellErrors((prev) => ({ ...prev, [key]: 'Whole number >= 0 required.' }));
       return;
     }
@@ -300,11 +316,21 @@ export const SupplySheetScreen: React.FC = () => {
     }
   };
 
+  const handleReturnBlur = (empId: string, pubId: string) => {
+    const key = `ret::${empId}::${pubId}`;
+    setRetDrafts((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   return (
     <div>
       <PageHeader
         title={`${STRINGS.supply.title} — ${formatDateIN(selectedDate)}`}
-        subtitle="Excel-style Employee matrix across all newspapers  •  Syncs Supplied to Purchase  •  Compares Sales Amount vs Fixed Sales Amount."
+        subtitle="Excel-style Employee matrix across all newspapers  •  Syncs Supplied to Purchase  •  Tracks Sales Amount & Pending Amount."
         actions={
           <>
             {employees.length > 0 && (
@@ -334,7 +360,7 @@ export const SupplySheetScreen: React.FC = () => {
           />
         </div>
         <span className="text-xs font-medium text-[var(--ink-muted)]">
-          Arrow keys move • Enter moves down • Sales Amount compares against Fixed Sales Amount
+          Arrow keys &amp; Enter navigate • All 4 rows editable • Clear Pending cell to reset auto
         </span>
       </div>
 
@@ -412,13 +438,13 @@ export const SupplySheetScreen: React.FC = () => {
                   <th className="sticky left-0 z-30 min-w-[220px] border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-3 text-left">
                     {STRINGS.supply.employeeCol}
                   </th>
-                  <th className="min-w-[116px] border-r border-[var(--border-ledger)] px-2 py-3 text-center">
+                  <th className="min-w-[126px] border-r border-[var(--border-ledger)] px-2 py-3 text-center">
                     Row
                   </th>
                   {pubs.map((pub) => (
                     <th
                       key={pub.id}
-                      className="min-w-[86px] border-r border-[var(--border-ledger)] px-2 py-2.5 text-center"
+                      className="min-w-[90px] border-r border-[var(--border-ledger)] px-2 py-2.5 text-center"
                     >
                       <div className="truncate font-bold">{pubLabel(pub)}</div>
                       <div className="tabular-nums mt-0.5 text-xs font-medium text-[var(--ink-muted)]">
@@ -434,9 +460,10 @@ export const SupplySheetScreen: React.FC = () => {
 
               <tbody>
                 {employees.map((emp, eIdx) => {
-                  const supRowIdx = eIdx * 3;
-                  const retRowIdx = eIdx * 3 + 1;
-                  const amtRowIdx = eIdx * 3 + 2;
+                  const supRowIdx = eIdx * 4;
+                  const retRowIdx = eIdx * 4 + 1;
+                  const amtRowIdx = eIdx * 4 + 2;
+                  const pendRowIdx = eIdx * 4 + 3;
 
                   const empSupplied = pubs.reduce(
                     (s, pub) => s + (supplyMap.get(`${emp.id}::${pub.id}`) ?? 0),
@@ -449,16 +476,22 @@ export const SupplySheetScreen: React.FC = () => {
                   const empNet = empSupplied - empReturns;
 
                   let empActualSalesPaise = 0;
-                  let empFixedSalesPaise = 0;
+                  let empPendingPaise = 0;
                   for (const pub of pubs) {
                     const sup = supplyMap.get(`${emp.id}::${pub.id}`) ?? 0;
                     const ret = returnMap.get(`${emp.id}::${pub.id}`) ?? 0;
                     const net = Math.max(0, sup - ret);
                     const rate = rateByPub.get(pub.id) ?? 0;
-                    empFixedSalesPaise += lineTotalPaise(net, rate);
-                    empActualSalesPaise += actualSalesMap.get(`${emp.id}::${pub.id}`) ?? 0;
+                    const expectedPaise = lineTotalPaise(net, rate);
+                    const log = salesLogMap.get(`${emp.id}::${pub.id}`);
+                    const actual = log?.actual ?? 0;
+                    const pending =
+                      log && log.pendingOverride !== null
+                        ? log.pendingOverride
+                        : Math.max(0, expectedPaise - actual);
+                    empActualSalesPaise += actual;
+                    empPendingPaise += pending;
                   }
-                  const empDiffPaise = empActualSalesPaise - empFixedSalesPaise;
 
                   return (
                     <React.Fragment key={emp.id}>
@@ -535,15 +568,11 @@ export const SupplySheetScreen: React.FC = () => {
                               )}
                               <div className="mt-1.5 flex flex-wrap gap-1">
                                 <Badge tone="in">Net: {formatQty(empNet)}</Badge>
-                                {(empFixedSalesPaise > 0 || empActualSalesPaise > 0) && (
-                                  <Badge tone={empDiffPaise >= 0 ? 'in' : 'due'}>
-                                    {empDiffPaise === 0
-                                      ? 'Matched'
-                                      : empDiffPaise > 0
-                                        ? `+${formatINR(empDiffPaise)}`
-                                        : `−${formatINR(-empDiffPaise)}`}
-                                  </Badge>
-                                )}
+                                <Badge tone={empPendingPaise > 0 ? 'due' : 'in'}>
+                                  {empPendingPaise > 0
+                                    ? `Pending: ${formatINR(empPendingPaise)}`
+                                    : 'Settled'}
+                                </Badge>
                               </div>
                             </div>
                           )}
@@ -575,10 +604,10 @@ export const SupplySheetScreen: React.FC = () => {
                                 onFocus={(e) => e.target.select()}
                                 onKeyDown={(e) => handleCellKeyDown(e, supRowIdx, cIdx)}
                                 onChange={(e) => handleSuppliedChange(emp.id, pub.id, e.target.value)}
-                                className={`tabular-nums no-print w-full min-w-[62px] rounded-md border px-1.5 py-1.5 text-right text-base font-bold ${
+                                className={`tabular-nums no-print w-full min-w-[66px] rounded-md border px-1.5 py-1.5 text-right text-base font-bold ${
                                   hasErr
                                     ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
-                                    : 'border-transparent bg-transparent text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]'
+                                    : 'border-[var(--border-ledger)]/70 bg-[var(--bg-surface)] text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]'
                                 }`}
                               />
                               <span className="print-only tabular-nums text-xs">
@@ -593,7 +622,7 @@ export const SupplySheetScreen: React.FC = () => {
                         </td>
                       </tr>
 
-                      {/* 2. Return Row (directly below Supplied; clamped <= Supplied) */}
+                      {/* 2. Return Row (ALWAYS editable across all newspapers) */}
                       <tr className="border-t border-dashed border-[var(--border-ledger)] bg-[var(--bg-app)]/70 hover:bg-[var(--accent-due-soft)]/40">
                         <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-xs font-semibold uppercase tracking-wide text-[var(--accent-due)]">
                           {STRINGS.supply.returnCol}
@@ -603,6 +632,12 @@ export const SupplySheetScreen: React.FC = () => {
                           const key = `ret::${emp.id}::${pub.id}`;
                           const supVal = supplyMap.get(`${emp.id}::${pub.id}`) ?? 0;
                           const retVal = returnMap.get(`${emp.id}::${pub.id}`) ?? 0;
+                          const display =
+                            key in retDrafts
+                              ? retDrafts[key]
+                              : retVal === 0
+                                ? ''
+                                : String(retVal);
                           const hasErr = Boolean(cellErrors[key]);
                           return (
                             <td
@@ -615,19 +650,26 @@ export const SupplySheetScreen: React.FC = () => {
                                 }}
                                 type="number"
                                 min={0}
-                                max={supVal}
+                                max={supVal > 0 ? supVal : undefined}
                                 step={1}
-                                disabled={supVal === 0 && retVal === 0}
-                                value={retVal === 0 ? '' : retVal}
-                                placeholder="·"
+                                value={display}
+                                placeholder="0"
+                                title={
+                                  hasErr
+                                    ? cellErrors[key]
+                                    : supVal === 0
+                                      ? 'Enter Supplied first or edit return'
+                                      : `Max ${supVal}`
+                                }
                                 aria-label={`${emp.name} ${pubLabel(pub)} return`}
                                 onFocus={(e) => e.target.select()}
+                                onBlur={() => handleReturnBlur(emp.id, pub.id)}
                                 onKeyDown={(e) => handleCellKeyDown(e, retRowIdx, cIdx)}
                                 onChange={(e) => handleReturnChange(emp.id, pub.id, e.target.value)}
-                                className={`tabular-nums no-print w-full min-w-[62px] rounded-md border px-1.5 py-1 text-right text-sm font-semibold text-[var(--accent-due)] focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] disabled:cursor-not-allowed disabled:opacity-40 ${
+                                className={`tabular-nums no-print w-full min-w-[66px] rounded-md border px-1.5 py-1 text-right text-sm font-semibold text-[var(--accent-due)] focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] ${
                                   hasErr
                                     ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)]'
-                                    : 'border-transparent bg-transparent'
+                                    : 'border-[var(--border-ledger)]/70 bg-[var(--bg-surface)]'
                                 }`}
                               />
                               <span className="print-only tabular-nums text-xs text-[var(--accent-due)]">
@@ -642,7 +684,7 @@ export const SupplySheetScreen: React.FC = () => {
                         </td>
                       </tr>
 
-                      {/* 3. Sales Amount Row (actual cash handed over in ₹) */}
+                      {/* 3. Sales Amount Row (editable actual cash handed over in ₹) */}
                       <tr className="border-t border-dashed border-[var(--border-ledger)] bg-[var(--bg-surface)]">
                         <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-[11px] font-bold uppercase tracking-wide text-[var(--ink-primary)]">
                           Sales Amt (₹)
@@ -650,7 +692,7 @@ export const SupplySheetScreen: React.FC = () => {
 
                         {pubs.map((pub, cIdx) => {
                           const amtKey = `amt::${emp.id}::${pub.id}`;
-                          const actualPaise = actualSalesMap.get(`${emp.id}::${pub.id}`) ?? 0;
+                          const actualPaise = salesLogMap.get(`${emp.id}::${pub.id}`)?.actual ?? 0;
                           const display =
                             amtKey in salesDrafts
                               ? salesDrafts[amtKey]
@@ -684,7 +726,7 @@ export const SupplySheetScreen: React.FC = () => {
                                     rupeesToPaise(raw)
                                   );
                                 }}
-                                className="tabular-nums no-print w-full min-w-[62px] rounded-md border border-transparent bg-transparent px-1.5 py-1 text-right text-sm font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
+                                className="tabular-nums no-print w-full min-w-[66px] rounded-md border border-[var(--border-ledger)]/70 bg-[var(--bg-surface)] px-1.5 py-1 text-right text-sm font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
                               />
                               <span className="print-only tabular-nums text-xs">
                                 {actualPaise > 0 ? formatINR(actualPaise) : ''}
@@ -698,29 +740,93 @@ export const SupplySheetScreen: React.FC = () => {
                         </td>
                       </tr>
 
-                      {/* 4. Fixed Sales Amount Row (directly below Sales Amount: expected (Supplied - Return) × Rate) */}
-                      <tr className="border-t border-dotted border-[var(--border-ledger)] bg-[var(--accent-soft)]/35">
-                        <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-[11px] font-bold uppercase tracking-wide text-[var(--accent-primary)]">
-                          Fixed Sales Amt
+                      {/* 4. Pending Amount Row (directly below Sales Amount — editable; auto = Expected - Sales Amt) */}
+                      <tr className="border-t border-dotted border-[var(--border-ledger)] bg-[var(--status-due-bg)]/35">
+                        <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-[11px] font-bold uppercase tracking-wide text-[var(--accent-due)]">
+                          Pending Amt (₹)
                         </td>
 
-                        {pubs.map((pub) => {
+                        {pubs.map((pub, cIdx) => {
+                          const pendKey = `pend::${emp.id}::${pub.id}`;
                           const supVal = supplyMap.get(`${emp.id}::${pub.id}`) ?? 0;
                           const retVal = returnMap.get(`${emp.id}::${pub.id}`) ?? 0;
                           const rate = rateByPub.get(pub.id) ?? 0;
-                          const fixedPaise = lineTotalPaise(Math.max(0, supVal - retVal), rate);
+                          const expectedPaise = lineTotalPaise(Math.max(0, supVal - retVal), rate);
+                          const log = salesLogMap.get(`${emp.id}::${pub.id}`);
+                          const actualPaise = log?.actual ?? 0;
+                          const hasManualOverride =
+                            log !== undefined && log.pendingOverride !== null;
+                          const effectivePendingPaise = hasManualOverride
+                            ? log!.pendingOverride!
+                            : Math.max(0, expectedPaise - actualPaise);
+                          const display =
+                            pendKey in pendingDrafts
+                              ? pendingDrafts[pendKey]
+                              : effectivePendingPaise === 0
+                                ? ''
+                                : paiseToRupeesInput(effectivePendingPaise);
+
                           return (
                             <td
                               key={pub.id}
-                              className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-1 text-right text-xs font-semibold text-[var(--accent-primary)]"
+                              className="border-r border-[var(--border-ledger)] p-1 text-center"
                             >
-                              {fixedPaise > 0 ? formatINR(fixedPaise) : '—'}
+                              <input
+                                ref={(el) => {
+                                  cellRefs.current.set(pendKey, el);
+                                }}
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                value={display}
+                                placeholder="₹0"
+                                title={
+                                  hasManualOverride
+                                    ? 'Manual Pending Amount (clear to auto-calculate Expected − Sales)'
+                                    : `Auto Pending: Expected ${formatINR(expectedPaise)} − Sales ${formatINR(actualPaise)}`
+                                }
+                                aria-label={`${emp.name} ${pubLabel(pub)} pending amount`}
+                                onFocus={(e) => e.target.select()}
+                                onBlur={() =>
+                                  setPendingDrafts((d) => {
+                                    if (!(pendKey in d)) return d;
+                                    const next = { ...d };
+                                    delete next[pendKey];
+                                    return next;
+                                  })
+                                }
+                                onKeyDown={(e) => handleCellKeyDown(e, pendRowIdx, cIdx)}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setPendingDrafts((d) => ({ ...d, [pendKey]: raw }));
+                                  setEmployeePendingAmount(
+                                    selectedDate,
+                                    emp.id,
+                                    pub.id,
+                                    raw.trim() === '' ? null : rupeesToPaise(raw)
+                                  );
+                                }}
+                                className={`tabular-nums no-print w-full min-w-[66px] rounded-md border px-1.5 py-1 text-right text-sm font-bold ${
+                                  hasManualOverride
+                                    ? 'border-[var(--accent-primary)] bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+                                    : 'border-[var(--border-ledger)]/70 bg-[var(--bg-surface)] text-[var(--accent-due)]'
+                                } focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]`}
+                              />
+                              <span className="print-only tabular-nums text-xs text-[var(--accent-due)]">
+                                {effectivePendingPaise > 0 ? formatINR(effectivePendingPaise) : ''}
+                              </span>
                             </td>
                           );
                         })}
 
-                        <td className="tabular-nums bg-[var(--accent-soft)]/60 px-3 py-1 text-right text-sm font-bold text-[var(--accent-primary)]">
-                          {formatINR(empFixedSalesPaise)}
+                        <td
+                          className={`tabular-nums bg-[var(--status-due-bg)]/55 px-3 py-1 text-right text-sm font-bold ${
+                            empPendingPaise > 0
+                              ? 'text-[var(--accent-due)]'
+                              : 'text-[var(--accent-in)]'
+                          }`}
+                        >
+                          {formatINR(empPendingPaise)}
                         </td>
                       </tr>
                     </React.Fragment>
@@ -795,7 +901,7 @@ export const SupplySheetScreen: React.FC = () => {
                     colSpan={2}
                     className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--bg-surface)] px-3 py-1.5"
                   >
-                    Sales Amount (Actual)
+                    Sales Amount
                   </td>
                   {pubs.map((pub) => (
                     <td
@@ -810,36 +916,23 @@ export const SupplySheetScreen: React.FC = () => {
                   </td>
                 </tr>
 
-                <tr className="border-t border-[var(--border-ledger)] bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                <tr className="border-t border-[var(--border-ledger)] bg-[var(--status-due-bg)] text-[var(--status-due-ink)]">
                   <td
                     colSpan={2}
-                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--accent-soft)] px-3 py-2"
+                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--status-due-bg)] px-3 py-2"
                   >
-                    Fixed Sales Amount (Expected)
+                    Pending Amount
                   </td>
                   {pubs.map((pub) => (
                     <td
                       key={pub.id}
                       className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-right"
                     >
-                      {formatINR(sheetByPub.get(pub.id)?.sheet.salesAmountPaise ?? 0)}
+                      {formatINR(sheetByPub.get(pub.id)?.comparison.totalPendingAmountPaise ?? 0)}
                     </td>
                   ))}
                   <td className="tabular-nums px-3 py-2 text-right">
-                    <div>{formatINR(footerTotals.fixedSalesPaise)}</div>
-                    <div
-                      className={`text-[11px] ${
-                        footerTotals.diffPaise >= 0
-                          ? 'text-[var(--accent-in)]'
-                          : 'text-[var(--accent-due)]'
-                      }`}
-                    >
-                      {footerTotals.diffPaise === 0
-                        ? 'Matched'
-                        : footerTotals.diffPaise > 0
-                          ? `+${formatINR(footerTotals.diffPaise)} Surplus`
-                          : `−${formatINR(-footerTotals.diffPaise)} Shortfall`}
-                    </div>
+                    {formatINR(footerTotals.pendingAmountPaise)}
                   </td>
                 </tr>
               </tfoot>

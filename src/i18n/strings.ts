@@ -115,7 +115,7 @@ export const STRINGS = {
     totalReturnRow: 'Return',
     netBalanceRow: 'Net Supplied Balance',
     salesAmountRow: 'Sales Amount',
-    fixedSalesAmountRow: 'Fixed Sales Amount',
+    fixedSalesAmountRow: 'Pending Amount',
     clearDay: 'Clear Day',
     keyboardHint: 'Arrow keys move • Enter moves down • Returns capped at Supplied',
   },
@@ -162,6 +162,8 @@ export const STRINGS = {
 
   reports: {
     title: 'Reports',
+    daily_summary: 'Daily Summary (All-in-One)',
+    purchase_bill: 'Purchase Bill (Paper-Wise)',
     daily_supply: 'Employee Daily Supply Sheet',
     purchase_vs_supply: 'Purchase vs Supply',
     party_statement: 'Party Statement',

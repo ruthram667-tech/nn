@@ -7,6 +7,7 @@ import {
   computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeCommissionPartySummary,
+  computeDailySummaryReport,
   computeDashboardOverview,
   computeDashboardSummary,
   computeEmployeeCollections,
@@ -20,6 +21,7 @@ import {
   computePartyStatement,
   computeProfitSummary,
   computePublicationSalesRange,
+  computePurchaseBillReport,
   computePurchaseRows,
   computeSalarySheet,
   computeStockSummary,
@@ -1681,6 +1683,7 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     const cmp = computeEmployeeSupplySalesComparison('2026-12-01', 'pub-dt', db);
     expect(cmp.totalFixedSalesPaise).toBe(52000);
     expect(cmp.totalActualSalesPaise).toBe(50000);
+    expect(cmp.totalPendingAmountPaise).toBe(2000); // Auto Expected ₹520 − Actual ₹500 = ₹20 Pending
     expect(cmp.totalDifferencePaise).toBe(-2000);
 
     // 2. Purchase Direct Sales -> Cash Book Income auto-sync (idempotent in-place update + continuous daily opening)
@@ -1786,5 +1789,29 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     expect(cpSummary.totalPaidPaise).toBe(20000);
     expect(cpSummary.pendingBalancePaise).toBe(12400); // ₹124
     expect(buildStandaloneReturnRows('2026-12-01', 'party', db)).toHaveLength(1);
+    const allReturns = buildStandaloneReturnRows('2026-12-01', 'all', db);
+    expect(allReturns).toHaveLength(2); // Party return + auto-synced Supply Sheet Employee return
+    const syncedEmpRet = allReturns.find((r) => r.entry.sourceType === 'employee');
+    expect(syncedEmpRet?.isFromSupplySheet).toBe(true);
+    expect(syncedEmpRet?.entry.quantity).toBe(5);
+
+    // 4. Paper-wise Purchase Bill & All-in-One Daily Summary Reports
+    const pb = computePurchaseBillReport('2026-12-01', '2026-12-01', db);
+    const dtPurchaseRow = pb.rows.find((r) => r.publication.id === 'pub-dt')!;
+    expect(dtPurchaseRow.receivedQty).toBe(80);
+    expect(dtPurchaseRow.unitPurchaseRatePaise).toBe(600); // ₹6 buy rate
+    expect(dtPurchaseRow.purchaseBillAmountPaise).toBe(48000); // 80 × ₹6 = ₹480 purchase bill
+    expect(pb.totalPurchaseBillAmountPaise).toBe(48000);
+
+    const ds = computeDailySummaryReport('2026-12-01', db);
+    expect(ds.purchaseBill.totalPurchaseBillAmountPaise).toBe(48000);
+    expect(ds.totalSuppliedQty).toBe(70);
+    expect(ds.totalActualSalesPaise).toBe(50000);
+    expect(ds.totalPendingAmountPaise).toBe(2000);
+    expect(ds.cashBook.openingBalancePaise).toBe(50000);
+    expect(ds.cashBook.totalIncomePaise).toBe(4000);
+    expect(ds.cashBook.totalExpensePaise).toBe(1000);
+    expect(ds.cashBook.closingBalancePaise).toBe(53000);
+    expect(ds.totalReturnedQty).toBe(10); // 5 party + 5 supply sheet employee
   });
 });

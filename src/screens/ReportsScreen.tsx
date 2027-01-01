@@ -3,6 +3,7 @@ import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
   computeCashBookOpeningForDate,
   computeCashBookSummary,
+  computeDailySummaryReport,
   computeEmployeeCollections,
   computeEmployeeDailySupplyReport,
   computeExtrasSummary,
@@ -10,6 +11,7 @@ import {
   computePartyStatement,
   computeProfitSummary,
   computePublicationSalesRange,
+  computePurchaseBillReport,
   computeSalarySheet,
   computeStockSummary,
   formatDateIN,
@@ -23,6 +25,8 @@ import { exportToCsv, exportToExcel, printWithMode } from '../utils/export';
 import { Badge, Button, Card, PageHeader } from '../components/ui';
 
 const REPORT_IDS: ReportId[] = [
+  'daily_summary',
+  'purchase_bill',
   'daily_supply',
   'purchase_vs_supply',
   'party_statement',
@@ -39,21 +43,56 @@ const REPORT_IDS: ReportId[] = [
 
 export const ReportsScreen: React.FC = () => {
   const { db, selectedDate } = useApp();
-  const [reportId, setReportId] = useState<ReportId>('daily_supply');
-  const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
-  const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
+  const [reportId, setReportId] = useState<ReportId>('daily_summary');
+  const [fromDate, setFromDate] = useState(selectedDate);
+  const [toDate, setToDate] = useState(selectedDate);
   const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
   const [partyId, setPartyId] = useState(db.parties[0]?.id ?? '');
+
+  // Selectable Xerox / Print sections inside Daily Summary (All-in-One)
+  const [includeSections, setIncludeSections] = useState({
+    purchase: true,
+    supply: true,
+    cashbook: true,
+    returns: true,
+    collections: true,
+  });
 
   useEffect(() => {
     const nextMonth = selectedDate.slice(0, 7);
     if (monthISO !== nextMonth) {
       setMonthISO(nextMonth);
+    }
+    if (reportId === 'purchase_bill') {
+      setFromDate(selectedDate);
+      setToDate(selectedDate);
+    } else if (fromDate.slice(0, 7) !== nextMonth) {
       setFromDate(`${nextMonth}-01`);
       setToDate(getMonthEndISO(selectedDate));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDate]);
+
+  const selectReport = (next: ReportId) => {
+    setReportId(next);
+    if (next === 'purchase_bill') {
+      setFromDate(selectedDate);
+      setToDate(selectedDate);
+    } else if (fromDate === toDate && fromDate === selectedDate) {
+      const m = selectedDate.slice(0, 7);
+      setFromDate(`${m}-01`);
+      setToDate(getMonthEndISO(selectedDate));
+    }
+  };
+
+  const purchaseBillReport = useMemo(
+    () => computePurchaseBillReport(fromDate, toDate, db),
+    [db, fromDate, toDate]
+  );
+  const dailySummary = useMemo(
+    () => computeDailySummaryReport(selectedDate, db),
+    [db, selectedDate]
+  );
 
   const parties = useMemo(
     () => [...db.parties].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -172,6 +211,115 @@ export const ReportsScreen: React.FC = () => {
 
   const buildRowsForExport = (): Array<Array<string | number>> => {
     switch (reportId) {
+      case 'daily_summary': {
+        const rows: Array<Array<string | number>> = [
+          [`Daily Summary (${formatDateIN(selectedDate)})`, db.settings.agencyNameEn || 'UnitaryX Invoice'],
+          [],
+        ];
+        if (includeSections.purchase) {
+          rows.push(['--- PURCHASE BILL (PAPER-WISE) ---']);
+          rows.push(['Newspaper', 'Buy Rate', 'Received', 'Purchase Bill (Rs)', 'Supplied', 'Sales', 'Balance', 'Direct Sales (Rs)']);
+          for (const r of dailySummary.purchaseBill.rows) {
+            rows.push([
+              pubLabel(r.publication),
+              r.unitPurchaseRatePaise / 100,
+              r.receivedQty,
+              r.purchaseBillAmountPaise / 100,
+              r.suppliedQty,
+              r.directSalesQty,
+              r.balanceQty,
+              r.directSalesAmountPaise / 100,
+            ]);
+          }
+          rows.push([
+            'Purchase Total',
+            '',
+            dailySummary.purchaseBill.totalReceivedQty,
+            dailySummary.purchaseBill.totalPurchaseBillAmountPaise / 100,
+            dailySummary.purchaseBill.totalSuppliedQty,
+            dailySummary.purchaseBill.totalDirectSalesQty,
+            dailySummary.purchaseBill.totalBalanceQty,
+            dailySummary.purchaseBill.totalDirectSalesAmountPaise / 100,
+          ]);
+          rows.push([]);
+        }
+        if (includeSections.supply) {
+          rows.push(['--- SUPPLY SHEET (EMPLOYEES) ---']);
+          rows.push(['Employee', 'Supplied', 'Sales', 'Return', 'Net', 'Sales Amt (Rs)', 'Pending Amt (Rs)']);
+          for (const r of dailySummary.supplyRows) {
+            rows.push([
+              r.employee.name,
+              r.suppliedQty,
+              r.salesQty,
+              r.returnQty,
+              r.netQty,
+              r.actualSalesPaise / 100,
+              r.pendingAmountPaise / 100,
+            ]);
+          }
+          rows.push([
+            'Supply Total',
+            dailySummary.totalSuppliedQty,
+            dailySummary.totalSupplySalesQty,
+            dailySummary.totalSupplyReturnQty,
+            dailySummary.totalSupplyNetQty,
+            dailySummary.totalActualSalesPaise / 100,
+            dailySummary.totalPendingAmountPaise / 100,
+          ]);
+          rows.push([]);
+        }
+        if (includeSections.cashbook) {
+          rows.push(['--- INCOME & EXPENSE (CASH BOOK) ---']);
+          rows.push(['Opening Cash (Rs)', dailySummary.cashBook.openingBalancePaise / 100]);
+          rows.push(['Type', 'Head', 'Description', 'Amount (Rs)']);
+          for (const c of [...dailySummary.cashBook.incomeEntries, ...dailySummary.cashBook.expenseEntries]) {
+            const h = db.cashHeads.find((ch) => ch.id === c.headId);
+            rows.push([
+              c.type,
+              c.headName || (h ? headLabel(h) : c.headId || 'General'),
+              c.description,
+              c.amountPaise / 100,
+            ]);
+          }
+          rows.push(['Total Income (Rs)', dailySummary.cashBook.totalIncomePaise / 100]);
+          rows.push(['Total Expense (Rs)', dailySummary.cashBook.totalExpensePaise / 100]);
+          rows.push(['Closing Cash (Rs)', dailySummary.cashBook.closingBalancePaise / 100]);
+          rows.push([]);
+        }
+        if (includeSections.returns) {
+          rows.push(['--- RETURNS ---']);
+          rows.push(['Source', 'Name', 'Newspaper', 'Returned Qty', 'Notes']);
+          for (const r of dailySummary.returns) {
+            rows.push([r.entry.sourceType, r.sourceName, r.publicationName, r.entry.quantity, r.entry.notes ?? '']);
+          }
+        }
+        return rows;
+      }
+      case 'purchase_bill': {
+        return [
+          ['Newspaper', 'Buy Rate (Rs)', 'Received Qty', 'Purchase Bill Amount (Rs)', 'Supplied Qty', 'Direct Sales Qty', 'Balance Qty', 'Direct Sales Value (Rs)'],
+          ...purchaseBillReport.rows.map((r) => [
+            pubLabel(r.publication),
+            r.unitPurchaseRatePaise / 100,
+            r.receivedQty,
+            r.purchaseBillAmountPaise / 100,
+            r.suppliedQty,
+            r.directSalesQty,
+            r.balanceQty,
+            r.directSalesAmountPaise / 100,
+          ]),
+          [
+            'Total',
+            '',
+            purchaseBillReport.totalReceivedQty,
+            purchaseBillReport.totalPurchaseBillAmountPaise / 100,
+            purchaseBillReport.totalSuppliedQty,
+            purchaseBillReport.totalDirectSalesQty,
+            purchaseBillReport.totalBalanceQty,
+            purchaseBillReport.totalDirectSalesAmountPaise / 100,
+          ],
+        ];
+      }
       case 'daily_supply': {
         const header = ['Employee', 'Supplied', 'Sales', 'Return', 'Net'];
         const body: Array<Array<string | number>> = dailySupplyReport.rows.map((r) => [
@@ -326,6 +474,7 @@ export const ReportsScreen: React.FC = () => {
   };
 
   const usesRange = [
+    'purchase_bill',
     'party_statement',
     'monthly_bill',
     'publication_sales',
@@ -384,7 +533,7 @@ export const ReportsScreen: React.FC = () => {
           <button
             key={id}
             type="button"
-            onClick={() => setReportId(id)}
+            onClick={() => selectReport(id)}
             className={`cursor-pointer rounded-lg border px-3 py-1.5 text-sm font-semibold transition ${
               reportId === id
                 ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
@@ -395,6 +544,51 @@ export const ReportsScreen: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* Section Checkboxes inside Daily Summary so user can Xerox ALL together OR pick sections */}
+      {reportId === 'daily_summary' && (
+        <Card className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold text-[var(--ink-primary)]">Include in Xerox / Print:</span>
+            {(
+              [
+                ['purchase', 'Purchase Bill'],
+                ['supply', 'Supply Sheet'],
+                ['cashbook', 'Income & Expense'],
+                ['returns', 'Returns'],
+                ['collections', 'Collections'],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={includeSections[key]}
+                  onChange={(e) =>
+                    setIncludeSections((prev) => ({ ...prev, [key]: e.target.checked }))
+                  }
+                  className="h-4 w-4 accent-[var(--accent-primary)]"
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() =>
+              setIncludeSections({
+                purchase: true,
+                supply: true,
+                cashbook: true,
+                returns: true,
+                collections: true,
+              })
+            }
+          >
+            Select All
+          </Button>
+        </Card>
+      )}
 
       {(usesRange || reportId === 'salary_sheet') && (
         <Card className="no-print mb-4 flex flex-wrap items-center gap-3 px-4 py-3 text-sm font-semibold">
@@ -410,6 +604,31 @@ export const ReportsScreen: React.FC = () => {
             </label>
           ) : (
             <>
+              {reportId === 'purchase_bill' && (
+                <div className="flex gap-1.5">
+                  <Button
+                    size="sm"
+                    variant={fromDate === selectedDate && toDate === selectedDate ? 'primary' : 'secondary'}
+                    onClick={() => {
+                      setFromDate(selectedDate);
+                      setToDate(selectedDate);
+                    }}
+                  >
+                    Day ({formatDateIN(selectedDate)})
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={fromDate !== toDate ? 'primary' : 'secondary'}
+                    onClick={() => {
+                      const m = selectedDate.slice(0, 7);
+                      setFromDate(`${m}-01`);
+                      setToDate(getMonthEndISO(selectedDate));
+                    }}
+                  >
+                    Full Month
+                  </Button>
+                </div>
+              )}
               <label className="flex items-center gap-1.5">
                 From:
                 <input
@@ -465,6 +684,329 @@ export const ReportsScreen: React.FC = () => {
         </div>
 
         <div className="overflow-x-auto">
+          {reportId === 'daily_summary' && (
+            <div className="space-y-5 p-4">
+              {/* Top Quick Summary Bar */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] p-3">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">Day Purchase Bill</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-[var(--accent-due)]">
+                    {formatINR(dailySummary.purchaseBill.totalPurchaseBillAmountPaise)}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    {formatQty(dailySummary.purchaseBill.totalReceivedQty)} copies
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] p-3">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">Supply Sheet Net</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-[var(--ink-primary)]">
+                    {formatQty(dailySummary.totalSupplyNetQty)} copies
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    Actual: {formatINR(dailySummary.totalActualSalesPaise)} • Pending:{' '}
+                    {formatINR(dailySummary.totalPendingAmountPaise)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] p-3">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">Day Income / Expense</div>
+                  <div className="tabular-nums mt-1 text-base font-bold text-[var(--accent-in)]">
+                    +{formatINR(dailySummary.cashBook.totalIncomePaise)}
+                  </div>
+                  <div className="tabular-nums text-xs font-bold text-[var(--accent-due)]">
+                    −{formatINR(dailySummary.cashBook.totalExpensePaise)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-app)] p-3">
+                  <div className="text-xs font-semibold text-[var(--ink-muted)]">Closing Cash</div>
+                  <div className="tabular-nums mt-1 text-lg font-bold text-[var(--accent-primary)]">
+                    {formatINR(dailySummary.cashBook.closingBalancePaise)}
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-secondary)]">
+                    Opening: {formatINR(dailySummary.cashBook.openingBalancePaise)}
+                  </div>
+                </div>
+              </div>
+
+              {includeSections.purchase && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-sm font-bold text-[var(--ink-primary)]">
+                    <span>1. Purchase Bill (Paper-Wise) — {formatDateIN(selectedDate)}</span>
+                    <span className="tabular-nums text-[var(--accent-due)]">
+                      Total Purchase Bill: {formatINR(dailySummary.purchaseBill.totalPurchaseBillAmountPaise)}
+                    </span>
+                  </div>
+                  <table className="w-full border border-[var(--border-ledger)] text-sm">
+                    <thead className="bg-[var(--bg-app)] font-bold">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Newspaper</th>
+                        <th className="px-2 py-2 text-right">Buy Rate</th>
+                        <th className="px-2 py-2 text-right">Received</th>
+                        <th className="px-2 py-2 text-right">Purchase Bill Amt</th>
+                        <th className="px-2 py-2 text-right">Supplied</th>
+                        <th className="px-2 py-2 text-right">Direct Sales</th>
+                        <th className="px-3 py-2 text-right">Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-ledger)]">
+                      {dailySummary.purchaseBill.rows.map((r) => (
+                        <tr key={r.publication.id}>
+                          <td className="px-3 py-1.5 font-semibold">{pubLabel(r.publication)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right">{formatINR(r.unitPurchaseRatePaise)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right">{formatQty(r.receivedQty)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right font-bold text-[var(--accent-due)]">
+                            {formatINR(r.purchaseBillAmountPaise)}
+                          </td>
+                          <td className="tabular-nums px-2 py-1.5 text-right">{formatQty(r.suppliedQty)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right">{formatQty(r.directSalesQty)}</td>
+                          <td className="tabular-nums px-3 py-1.5 text-right">{formatQty(r.balanceQty)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
+                      <tr>
+                        <td className="px-3 py-2" colSpan={2}>Total</td>
+                        <td className="tabular-nums px-2 py-2 text-right">{formatQty(dailySummary.purchaseBill.totalReceivedQty)}</td>
+                        <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-due)]">
+                          {formatINR(dailySummary.purchaseBill.totalPurchaseBillAmountPaise)}
+                        </td>
+                        <td className="tabular-nums px-2 py-2 text-right">{formatQty(dailySummary.purchaseBill.totalSuppliedQty)}</td>
+                        <td className="tabular-nums px-2 py-2 text-right">{formatQty(dailySummary.purchaseBill.totalDirectSalesQty)}</td>
+                        <td className="tabular-nums px-3 py-2 text-right">{formatQty(dailySummary.purchaseBill.totalBalanceQty)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+
+              {includeSections.supply && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-sm font-bold text-[var(--ink-primary)]">
+                    <span>2. Supply Sheet (Employees &amp; Sales / Pending) — {formatDateIN(selectedDate)}</span>
+                    {dailySummary.partySupplyQty > 0 && (
+                      <span className="text-xs font-semibold text-[var(--ink-secondary)]">
+                        + Bulk Party Supplies: {formatQty(dailySummary.partySupplyQty)} copies
+                      </span>
+                    )}
+                  </div>
+                  <table className="w-full border border-[var(--border-ledger)] text-sm">
+                    <thead className="bg-[var(--bg-app)] font-bold">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Employee</th>
+                        <th className="px-2 py-2 text-right">Supplied</th>
+                        <th className="px-2 py-2 text-right">Return</th>
+                        <th className="px-2 py-2 text-right">Net</th>
+                        <th className="px-2 py-2 text-right">Sales Amt</th>
+                        <th className="px-3 py-2 text-right">Pending Amt</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-ledger)]">
+                      {dailySummary.supplyRows.map((r) => (
+                        <tr key={r.employee.id}>
+                          <td className="px-3 py-1.5 font-semibold">{r.employee.name}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right">{formatQty(r.suppliedQty)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right text-[var(--accent-due)]">{formatQty(r.returnQty)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right font-bold">{formatQty(r.netQty)}</td>
+                          <td className="tabular-nums px-2 py-1.5 text-right text-[var(--accent-in)]">{formatINR(r.actualSalesPaise)}</td>
+                          <td className="tabular-nums px-3 py-1.5 text-right font-bold text-[var(--accent-due)]">{formatINR(r.pendingAmountPaise)}</td>
+                        </tr>
+                      ))}
+                      {dailySummary.supplyRows.length === 0 && (
+                        <tr>
+                          <td colSpan={6} className="px-3 py-4 text-center text-xs text-[var(--ink-muted)]">
+                            No employee supply entries on {formatDateIN(selectedDate)}.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
+                      <tr>
+                        <td className="px-3 py-2">Total</td>
+                        <td className="tabular-nums px-2 py-2 text-right">{formatQty(dailySummary.totalSuppliedQty)}</td>
+                        <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-due)]">{formatQty(dailySummary.totalSupplyReturnQty)}</td>
+                        <td className="tabular-nums px-2 py-2 text-right">{formatQty(dailySummary.totalSupplyNetQty)}</td>
+                        <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-in)]">{formatINR(dailySummary.totalActualSalesPaise)}</td>
+                        <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-due)]">{formatINR(dailySummary.totalPendingAmountPaise)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+
+              {includeSections.cashbook && (
+                <div>
+                  <div className="mb-1.5 text-sm font-bold text-[var(--ink-primary)]">
+                    3. Income &amp; Expense (Cash Book) — {formatDateIN(selectedDate)}
+                  </div>
+                  <table className="w-full border border-[var(--border-ledger)] text-sm">
+                    <thead className="bg-[var(--bg-app)] font-bold">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Type / Head</th>
+                        <th className="px-3 py-2 text-left">Description</th>
+                        <th className="px-2 py-2 text-right">Income</th>
+                        <th className="px-3 py-2 text-right">Expense</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-ledger)]">
+                      <tr className="bg-[var(--bg-app)]/60 font-semibold">
+                        <td className="px-3 py-1.5" colSpan={2}>Opening Cash</td>
+                        <td className="tabular-nums px-3 py-1.5 text-right" colSpan={2}>
+                          {formatINR(dailySummary.cashBook.openingBalancePaise)}
+                        </td>
+                      </tr>
+                      {[...dailySummary.cashBook.incomeEntries, ...dailySummary.cashBook.expenseEntries].map((c) => {
+                        const h = db.cashHeads.find((ch) => ch.id === c.headId);
+                        const label = c.headName || (h ? headLabel(h) : c.headId || 'General');
+                        return (
+                          <tr key={c.id}>
+                            <td className="px-3 py-1.5 font-semibold">{label}</td>
+                            <td className="px-3 py-1.5">{c.description}</td>
+                            <td className="tabular-nums px-2 py-1.5 text-right text-[var(--accent-in)]">
+                              {c.type === 'income' ? formatINR(c.amountPaise) : '—'}
+                            </td>
+                            <td className="tabular-nums px-3 py-1.5 text-right text-[var(--accent-due)]">
+                              {c.type === 'expense' ? formatINR(c.amountPaise) : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
+                      <tr>
+                        <td className="px-3 py-2" colSpan={2}>Day Total</td>
+                        <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-in)]">
+                          {formatINR(dailySummary.cashBook.totalIncomePaise)}
+                        </td>
+                        <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-due)]">
+                          {formatINR(dailySummary.cashBook.totalExpensePaise)}
+                        </td>
+                      </tr>
+                      <tr className="border-t border-[var(--border-ledger)]">
+                        <td className="px-3 py-2" colSpan={2}>Closing Cash</td>
+                        <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-primary)]" colSpan={2}>
+                          {formatINR(dailySummary.cashBook.closingBalancePaise)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+
+              {includeSections.returns && dailySummary.returns.length > 0 && (
+                <div>
+                  <div className="mb-1.5 text-sm font-bold text-[var(--ink-primary)]">
+                    4. Returns ({formatQty(dailySummary.totalReturnedQty)} copies)
+                  </div>
+                  <table className="w-full border border-[var(--border-ledger)] text-sm">
+                    <thead className="bg-[var(--bg-app)] font-bold">
+                      <tr>
+                        <th className="px-3 py-1.5 text-left">Source</th>
+                        <th className="px-3 py-1.5 text-left">Name</th>
+                        <th className="px-3 py-1.5 text-left">Newspaper</th>
+                        <th className="px-3 py-1.5 text-right">Qty</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-ledger)]">
+                      {dailySummary.returns.map((r) => (
+                        <tr key={`${r.entry.sourceType}-${r.entry.id}`}>
+                          <td className="px-3 py-1.5 capitalize">{r.entry.sourceType}</td>
+                          <td className="px-3 py-1.5 font-semibold">{r.sourceName}</td>
+                          <td className="px-3 py-1.5">{r.publicationName}</td>
+                          <td className="tabular-nums px-3 py-1.5 text-right font-bold text-[var(--accent-due)]">
+                            {formatQty(r.entry.quantity)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {includeSections.collections && dailySummary.payments.length > 0 && (
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between text-sm font-bold text-[var(--ink-primary)]">
+                    <span>5. Customer Collections</span>
+                    <span className="tabular-nums text-[var(--accent-in)]">
+                      Total Collected: {formatINR(dailySummary.totalPaymentsPaise)}
+                    </span>
+                  </div>
+                  <table className="w-full border border-[var(--border-ledger)] text-sm">
+                    <thead className="bg-[var(--bg-app)] font-bold">
+                      <tr>
+                        <th className="px-3 py-1.5 text-left">Customer</th>
+                        <th className="px-3 py-1.5 text-left">Mode</th>
+                        <th className="px-3 py-1.5 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-ledger)]">
+                      {dailySummary.payments.map((p) => {
+                        const cust = db.parties.find((pt) => pt.id === p.partyId);
+                        return (
+                          <tr key={p.id}>
+                            <td className="px-3 py-1.5 font-semibold">{cust ? partyLabel(cust) : p.partyId}</td>
+                            <td className="px-3 py-1.5 uppercase">{p.mode}</td>
+                            <td className="tabular-nums px-3 py-1.5 text-right font-bold text-[var(--accent-in)]">
+                              {formatINR(p.amountPaise)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {reportId === 'purchase_bill' && (
+            <table className="w-full text-base">
+              <thead className="bg-[var(--bg-app)] text-sm font-bold">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Newspaper</th>
+                  <th className="px-3 py-2.5 text-right">Buy Rate</th>
+                  <th className="px-3 py-2.5 text-right">Received Qty</th>
+                  <th className="px-3 py-2.5 text-right">Purchase Bill Amt</th>
+                  <th className="px-3 py-2.5 text-right">Supplied</th>
+                  <th className="px-3 py-2.5 text-right">Direct Sales</th>
+                  <th className="px-3 py-2.5 text-right">Balance</th>
+                  <th className="px-4 py-2.5 text-right">Direct Sales Value</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)]">
+                {purchaseBillReport.rows.map((r) => (
+                  <tr key={r.publication.id}>
+                    <td className="px-4 py-2.5 font-semibold">{pubLabel(r.publication)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatINR(r.unitPurchaseRatePaise)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right font-semibold">{formatQty(r.receivedQty)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-due)]">
+                      {formatINR(r.purchaseBillAmountPaise)}
+                    </td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(r.suppliedQty)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(r.directSalesQty)}</td>
+                    <td className="tabular-nums px-3 py-2.5 text-right">{formatQty(r.balanceQty)}</td>
+                    <td className="tabular-nums px-4 py-2.5 text-right font-bold text-[var(--accent-in)]">
+                      {formatINR(r.directSalesAmountPaise)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] font-bold">
+                <tr>
+                  <td className="px-4 py-3" colSpan={2}>Total Purchase Bill</td>
+                  <td className="tabular-nums px-3 py-3 text-right">{formatQty(purchaseBillReport.totalReceivedQty)}</td>
+                  <td className="tabular-nums px-3 py-3 text-right text-[var(--accent-due)]">
+                    {formatINR(purchaseBillReport.totalPurchaseBillAmountPaise)}
+                  </td>
+                  <td className="tabular-nums px-3 py-3 text-right">{formatQty(purchaseBillReport.totalSuppliedQty)}</td>
+                  <td className="tabular-nums px-3 py-3 text-right">{formatQty(purchaseBillReport.totalDirectSalesQty)}</td>
+                  <td className="tabular-nums px-3 py-3 text-right">{formatQty(purchaseBillReport.totalBalanceQty)}</td>
+                  <td className="tabular-nums px-4 py-3 text-right text-[var(--accent-in)]">
+                    {formatINR(purchaseBillReport.totalDirectSalesAmountPaise)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          )}
+
           {reportId === 'daily_supply' && (
             <table className="w-full text-base">
               <thead className="bg-[var(--bg-app)] text-sm font-bold">

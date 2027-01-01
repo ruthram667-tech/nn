@@ -199,6 +199,12 @@ interface AppContextValue {
     actualSalesPaise: Paise,
     note?: string
   ) => { ok: boolean; error?: string };
+  setEmployeePendingAmount: (
+    date: string,
+    employeeId: string,
+    publicationId: string,
+    pendingAmountPaise: Paise | null
+  ) => { ok: boolean; error?: string };
   addPartyByName: (name: string) => Party | null;
   renameParty: (partyId: string, newName: string) => void;
   createQuickSupplyBill: (
@@ -2345,6 +2351,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             employeeId,
             publicationId,
             actualSalesPaise: safePaise,
+            pendingAmountPaise: existing?.pendingAmountPaise ?? null,
             note: note?.trim() || existing?.note,
             updatedAt: now,
           },
@@ -2353,6 +2360,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev,
           updatedAt: now,
           employeeSalesLogs,
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
+  const setEmployeePendingAmount = useCallback(
+    (
+      date: string,
+      employeeId: string,
+      publicationId: string,
+      pendingAmountPaise: Paise | null
+    ): { ok: boolean; error?: string } => {
+      if (
+        pendingAmountPaise !== null &&
+        (!Number.isFinite(pendingAmountPaise) || pendingAmountPaise < 0)
+      ) {
+        return { ok: false, error: 'Pending amount cannot be negative.' };
+      }
+      const safePending =
+        pendingAmountPaise === null ? null : Math.max(0, Math.round(pendingAmountPaise));
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const existing = (prev.employeeSalesLogs ?? []).find(
+          (l) => l.date === date && l.employeeId === employeeId && l.publicationId === publicationId
+        );
+        const retained = (prev.employeeSalesLogs ?? []).filter(
+          (l) => !(l.date === date && l.employeeId === employeeId && l.publicationId === publicationId)
+        );
+        const nextEntry = {
+          id: existing?.id ?? makeId('esales'),
+          date,
+          employeeId,
+          publicationId,
+          actualSalesPaise: existing?.actualSalesPaise ?? 0,
+          pendingAmountPaise: safePending,
+          note: existing?.note,
+          updatedAt: now,
+        };
+        const keep = nextEntry.actualSalesPaise > 0 || safePending !== null;
+        return {
+          ...prev,
+          updatedAt: now,
+          employeeSalesLogs: keep ? [...retained, nextEntry] : retained,
         };
       });
       return { ok: true };
@@ -4079,6 +4131,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEmployeeReturnQty,
     clearDayEmployeeSupplies,
     setEmployeeActualSales,
+    setEmployeePendingAmount,
     addEmployeeByName,
     upsertCommissionParty,
     deleteCommissionParty,

@@ -8,37 +8,46 @@ import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui';
 
 export const ReturnsScreen: React.FC = () => {
-  const { db, selectedDate, upsertReturnLog, deleteReturnLog, notify } = useApp();
+  const {
+    db,
+    selectedDate,
+    setSelectedDate,
+    setActiveScreen,
+    upsertReturnLog,
+    deleteReturnLog,
+    setEmployeeReturnQty,
+    notify,
+  } = useApp();
 
   const [filterDateMode, setFilterDateMode] = useState<'selected' | 'month'>('selected');
   const [sourceFilter, setSourceFilter] = useState<ReturnSourceType | 'all'>('all');
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [date, setDate] = useState(selectedDate);
-  const [sourceType, setSourceType] = useState<ReturnSourceType>('employee');
-  const [sourceId, setSourceId] = useState('');
+  const [partyId, setPartyId] = useState('');
   const [publicationId, setPublicationId] = useState('');
   const [quantity, setQuantity] = useState('');
   const [notes, setNotes] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
-  const activeEmployees = useMemo(
-    () => [...(db.employees ?? [])].filter((e) => e.active && !e.deletedAt).sort((a, b) => a.name.localeCompare(b.name)),
-    [db.employees]
-  );
   const activeParties = useMemo(
-    () => [...(db.commissionParties ?? [])].filter((p) => p.active && !p.deletedAt).sort((a, b) => a.name.localeCompare(b.name)),
+    () =>
+      [...(db.commissionParties ?? [])]
+        .filter((p) => p.active && !p.deletedAt)
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [db.commissionParties]
   );
   const activePubs = useMemo(
-    () => [...db.publications].filter((p) => p.active && !p.deletedAt).sort((a, b) => a.sortOrder - b.sortOrder),
+    () =>
+      [...db.publications]
+        .filter((p) => p.active && !p.deletedAt)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
     [db.publications]
   );
 
-  const sourceOptions = sourceType === 'employee' ? activeEmployees : activeParties;
-  const effectiveSourceId = sourceOptions.some((s) => s.id === sourceId)
-    ? sourceId
-    : (sourceOptions[0]?.id ?? '');
+  const effectivePartyId = activeParties.some((p) => p.id === partyId)
+    ? partyId
+    : (activeParties[0]?.id ?? '');
   const effectivePubId = activePubs.some((p) => p.id === publicationId)
     ? publicationId
     : (activePubs[0]?.id ?? '');
@@ -79,15 +88,12 @@ export const ReturnsScreen: React.FC = () => {
     setFormError(null);
   };
 
+  // Strictly adds Bulk Commission Party returns manually (Employee returns flow in automatically from Supply Sheet)
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!effectiveSourceId) {
-      setFormError(
-        sourceType === 'employee'
-          ? 'No active employees found. Add an employee first.'
-          : 'No active bulk parties found. Add a party first.'
-      );
+    if (!effectivePartyId) {
+      setFormError('No active Bulk Parties found. Add a Party first in the Parties screen.');
       return;
     }
     if (!effectivePubId) {
@@ -103,17 +109,17 @@ export const ReturnsScreen: React.FC = () => {
     const res = upsertReturnLog({
       id: editingId ?? undefined,
       date: date || selectedDate,
-      sourceType,
-      sourceId: effectiveSourceId,
+      sourceType: 'party',
+      sourceId: effectivePartyId,
       publicationId: effectivePubId,
       quantity: qty,
       notes,
     });
     if (!res.ok) {
-      setFormError(res.error ?? 'Could not save return.');
+      setFormError(res.error ?? 'Could not save party return.');
       return;
     }
-    notify(editingId ? 'Return log updated' : 'Return logged', 'success');
+    notify(editingId ? 'Party return updated' : 'Party return logged', 'success');
     resetForm();
   };
 
@@ -121,7 +127,7 @@ export const ReturnsScreen: React.FC = () => {
     <div>
       <PageHeader
         title="Returns"
-        subtitle="Standalone daily return tracking across Employees and Bulk Commission Parties."
+        subtitle="Add Bulk Party returns here • Employee returns from the Supply Sheet automatically appear below."
       />
 
       <div className="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -131,17 +137,26 @@ export const ReturnsScreen: React.FC = () => {
           tone="due"
           icon={<RotateCcw className="h-4 w-4" />}
         />
-        <StatCard label="From Employees" value={formatQty(totals.empQty)} tone="primary" />
-        <StatCard label="From Bulk Parties" value={formatQty(totals.partyQty)} tone="default" />
+        <StatCard label="From Bulk Parties" value={formatQty(totals.partyQty)} tone="primary" />
+        <StatCard
+          label="From Employees (Supply Sheet)"
+          value={formatQty(totals.empQty)}
+          tone="default"
+        />
         <StatCard label="Return Entries" value={formatQty(totals.count)} tone="default" />
       </div>
 
-      {/* Log Daily Return Form */}
+      {/* Add Party Return Form (Parties ONLY) */}
       <Card className="mb-5 p-4">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-bold text-[var(--ink-primary)]">
-            {editingId ? 'Edit Return Entry' : 'Log Daily Newspaper Return'}
-          </h2>
+          <div>
+            <h2 className="text-base font-bold text-[var(--ink-primary)]">
+              {editingId ? 'Edit Party Return Entry' : 'Add Party Return'}
+            </h2>
+            <p className="text-xs text-[var(--ink-muted)]">
+              Bulk Party returns only • To record Employee returns, enter them in the Supply Sheet and they auto-sync here.
+            </p>
+          </div>
           {editingId && (
             <Button size="sm" variant="ghost" onClick={resetForm}>
               <X className="h-4 w-4" />
@@ -164,35 +179,20 @@ export const ReturnsScreen: React.FC = () => {
               className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm"
             />
           </label>
-          <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
-            Source Type
+          <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-4">
+            Bulk Party *
             <select
-              value={sourceType}
-              onChange={(e) => {
-                setSourceType(e.target.value as ReturnSourceType);
-                setSourceId('');
-              }}
+              value={effectivePartyId}
+              onChange={(e) => setPartyId(e.target.value)}
               className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm font-semibold"
             >
-              <option value="employee">Employee</option>
-              <option value="party">Party (Bulk)</option>
-            </select>
-          </label>
-          <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
-            {sourceType === 'employee' ? 'Employee' : 'Bulk Party'}
-            <select
-              value={effectiveSourceId}
-              onChange={(e) => setSourceId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm"
-            >
-              {sourceOptions.length === 0 ? (
-                <option value="">
-                  {sourceType === 'employee' ? 'No active employees' : 'No active parties'}
-                </option>
+              {activeParties.length === 0 ? (
+                <option value="">No active parties yet (add in Parties)</option>
               ) : (
-                sourceOptions.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
+                activeParties.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.location ? ` (${p.location})` : ''}
                   </option>
                 ))
               )}
@@ -224,7 +224,7 @@ export const ReturnsScreen: React.FC = () => {
               className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-2 text-right text-base font-bold"
             />
           </label>
-          <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
+          <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
             Notes (optional)
             <div className="mt-1 flex gap-1.5">
               <input
@@ -265,18 +265,19 @@ export const ReturnsScreen: React.FC = () => {
           <select
             value={sourceFilter}
             onChange={(e) => setSourceFilter(e.target.value as ReturnSourceType | 'all')}
+            aria-label="Filter returns source"
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm"
           >
-            <option value="all">All Sources</option>
-            <option value="employee">Employees Only</option>
+            <option value="all">All (Parties + Supply Sheet)</option>
             <option value="party">Bulk Parties Only</option>
+            <option value="employee">Employees (From Supply Sheet)</option>
           </select>
         </div>
 
         {rows.length === 0 ? (
           <EmptyState
-            title="No returns logged"
-            description="Record newspaper returns from Employees or Bulk Commission Parties using the form above."
+            title="No returns recorded"
+            description="Add a Bulk Party return above, or enter Employee returns directly on the Supply Sheet."
           />
         ) : (
           <div className="overflow-x-auto">
@@ -288,13 +289,13 @@ export const ReturnsScreen: React.FC = () => {
                   <th className="px-3 py-2.5 text-left">Name</th>
                   <th className="px-3 py-2.5 text-left">Newspaper</th>
                   <th className="px-3 py-2.5 text-right">Returned Qty</th>
-                  <th className="px-3 py-2.5 text-left">Notes</th>
+                  <th className="px-3 py-2.5 text-left">Notes / Origin</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
-                {rows.map(({ entry, sourceName, publicationName }) => (
-                  <tr key={entry.id} className="hover:bg-[var(--bg-app)]">
+                {rows.map(({ entry, sourceName, publicationName, isFromSupplySheet }) => (
+                  <tr key={`${entry.sourceType}-${entry.id}`} className="hover:bg-[var(--bg-app)]">
                     <td className="tabular-nums px-4 py-2.5 whitespace-nowrap">
                       {formatDateIN(entry.date)}
                     </td>
@@ -311,33 +312,70 @@ export const ReturnsScreen: React.FC = () => {
                       {formatQty(entry.quantity)}
                     </td>
                     <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
-                      {entry.notes || '—'}
+                      {isFromSupplySheet ? (
+                        <Badge tone="in">Auto-added from Supply Sheet</Badge>
+                      ) : (
+                        entry.notes || '—'
+                      )}
                     </td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setEditingId(entry.id);
-                          setDate(entry.date);
-                          setSourceType(entry.sourceType);
-                          setSourceId(entry.sourceId);
-                          setPublicationId(entry.publicationId);
-                          setQuantity(String(entry.quantity));
-                          setNotes(entry.notes ?? '');
-                        }}
-                        aria-label="Edit return entry"
-                      >
-                        <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => deleteReturnLog(entry.id)}
-                        aria-label="Delete return entry"
-                      >
-                        <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
-                      </Button>
+                      {isFromSupplySheet ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Edit in Supply Sheet"
+                            onClick={() => {
+                              setSelectedDate(entry.date);
+                              setActiveScreen('supply');
+                            }}
+                          >
+                            <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            title="Remove return"
+                            onClick={() => {
+                              setEmployeeReturnQty(
+                                entry.date,
+                                entry.sourceId,
+                                entry.publicationId,
+                                0
+                              );
+                              notify('Removed employee return from Supply Sheet & Returns', 'info');
+                            }}
+                          >
+                            <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingId(entry.id);
+                              setDate(entry.date);
+                              setPartyId(entry.sourceId);
+                              setPublicationId(entry.publicationId);
+                              setQuantity(String(entry.quantity));
+                              setNotes(entry.notes ?? '');
+                            }}
+                            aria-label="Edit return entry"
+                          >
+                            <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => deleteReturnLog(entry.id)}
+                            aria-label="Delete return entry"
+                          >
+                            <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                          </Button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}

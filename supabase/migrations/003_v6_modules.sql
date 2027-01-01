@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.employee_sales_logs (
   employee_id text NOT NULL REFERENCES public.employees(id) ON DELETE RESTRICT,
   publication_id text NOT NULL REFERENCES public.publications(id) ON DELETE RESTRICT,
   actual_sales_paise bigint NOT NULL DEFAULT 0 CHECK (actual_sales_paise >= 0),
+  pending_amount_paise bigint CHECK (pending_amount_paise IS NULL OR pending_amount_paise >= 0),
   note text,
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   server_updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),

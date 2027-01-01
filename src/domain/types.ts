@@ -35,6 +35,8 @@ export type ScreenId =
   | 'backup';
 
 export type ReportId =
+  | 'daily_summary'
+  | 'purchase_bill'
   | 'daily_supply'
   | 'purchase_vs_supply'
   | 'party_statement'
@@ -254,13 +256,14 @@ export interface ReturnLogEntry extends SyncMetadata {
   updatedAt: string;
 }
 
-/** Actual daily sales cash handed over by an employee on the Supply Sheet. */
+/** Actual daily sales cash handed over & optional pending amount override on the Supply Sheet. */
 export interface EmployeeSalesEntry extends SyncMetadata {
   id: string;
   date: string;
   employeeId: string;
   publicationId: string;
   actualSalesPaise: Paise;
+  pendingAmountPaise?: Paise | null;
   note?: string;
   updatedAt: string;
 }
