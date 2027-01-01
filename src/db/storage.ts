@@ -7,6 +7,7 @@ export const DB_STORAGE_KEY = 'tn_news_agency_db_v2';
 export const BACKUPS_STORAGE_KEY = 'tn_news_agency_backups_v2';
 export const PRE_MIGRATION_BACKUP_KEY = 'tn_news_agency_pre_migration_backup_v4';
 export const PRE_MIGRATION_BACKUP_KEY_V5 = 'tn_news_agency_pre_migration_backup_v5';
+export const PRE_MIGRATION_BACKUP_KEY_V6 = 'tn_news_agency_pre_migration_backup_v6';
 const LEGACY_KEYS = ['tn_news_agency_db_v1', 'tn_news_agency_backups_v1'];
 export const MAX_LOCAL_BACKUPS = 14;
 
@@ -193,6 +194,77 @@ const MIGRATIONS: Record<number, (raw: Record<string, unknown>) => Record<string
 
     return next;
   },
+  6: (raw) => {
+    // Preserve ALL v5 records intact while adding v6 Customer billingType, manual Cash Book heads,
+    // Parties (commission agents), standalone Return Logs, Employee daily sales, and Monthly Bills.
+    const cashHeads = Array.isArray(raw.cashHeads)
+      ? (raw.cashHeads as Array<Record<string, unknown>>)
+      : [];
+    const headNameById = new Map<string, string>();
+    for (const h of cashHeads) {
+      if (typeof h.id === 'string') {
+        const label = String(h.nameEn ?? h.nameTa ?? '').trim();
+        if (label) headNameById.set(h.id, label);
+      }
+    }
+
+    const parties = Array.isArray(raw.parties)
+      ? (raw.parties as Array<Record<string, unknown>>).map((p) => ({
+          ...p,
+          billingType:
+            p.billingType === 'monthly' || p.billingType === 'weekly' || p.billingType === 'daily'
+              ? p.billingType
+              : 'monthly',
+        }))
+      : [];
+
+    const cashEntries = Array.isArray(raw.cashEntries)
+      ? (raw.cashEntries as Array<Record<string, unknown>>).map((c) => {
+          const existingHeadName = typeof c.headName === 'string' ? c.headName.trim() : '';
+          const resolvedHead =
+            existingHeadName || headNameById.get(String(c.headId ?? '')) || String(c.headId ?? 'General');
+          return {
+            ...c,
+            headName: resolvedHead,
+            source:
+              c.source === 'manual' || c.source === 'purchase_sales' || c.source === 'payment'
+                ? c.source
+                : 'manual',
+          };
+        })
+      : [];
+
+    const newTables = [
+      'commissionParties',
+      'partySupplies',
+      'partyPayments',
+      'returnLogs',
+      'employeeSalesLogs',
+      'monthlyBills',
+    ] as const;
+
+    const next: Record<string, unknown> = {
+      ...raw,
+      schemaVersion: 6,
+      parties,
+      cashEntries,
+    };
+
+    for (const table of newTables) {
+      const list = Array.isArray(raw[table]) ? (raw[table] as Array<Record<string, unknown>>) : [];
+      next[table] = list.map((row) => ({
+        ...row,
+        version: typeof row.version === 'number' && Number.isInteger(row.version) ? row.version : 1,
+        deletedAt: row.deletedAt === undefined ? null : row.deletedAt,
+        syncStatus:
+          row.syncStatus === 'synced' || row.syncStatus === 'pending' || row.syncStatus === 'conflict'
+            ? row.syncStatus
+            : 'pending',
+      }));
+    }
+
+    return next;
+  },
 };
 
 export function runMigrations(raw: unknown): LedgerDatabase {
@@ -228,9 +300,15 @@ export function runMigrations(raw: unknown): LedgerDatabase {
   if (!Array.isArray(current.employees)) current.employees = [];
   if (!Array.isArray(current.employeeSupplies)) current.employeeSupplies = [];
   if (!Array.isArray(current.employeeReturns)) current.employeeReturns = [];
+  if (!Array.isArray(current.employeeSalesLogs)) current.employeeSalesLogs = [];
   if (!Array.isArray(current.attendance)) current.attendance = [];
   if (!Array.isArray(current.salaryAdvances)) current.salaryAdvances = [];
   if (!Array.isArray(current.extras)) current.extras = [];
+  if (!Array.isArray(current.commissionParties)) current.commissionParties = [];
+  if (!Array.isArray(current.partySupplies)) current.partySupplies = [];
+  if (!Array.isArray(current.partyPayments)) current.partyPayments = [];
+  if (!Array.isArray(current.returnLogs)) current.returnLogs = [];
+  if (!Array.isArray(current.monthlyBills)) current.monthlyBills = [];
   if (!Array.isArray(current.skippedDeliveries)) current.skippedDeliveries = [];
   if (typeof current.setupCompleted !== 'boolean') current.setupCompleted = false;
 

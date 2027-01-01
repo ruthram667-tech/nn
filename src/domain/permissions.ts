@@ -14,6 +14,8 @@ export const STAFF_ALLOWED_SCREENS: ReadonlySet<ScreenId> = new Set<ScreenId>([
   'purchase',
   'supply',
   'customers',
+  'parties',
+  'returns',
   'bills',
   'cashbook',
 ]);
@@ -29,7 +31,12 @@ export function canEditNewspapersOrRates(role: UserRole | undefined): boolean {
   return role === 'owner';
 }
 
-/** Only Owner may delete customer records (Staff may view, add, edit, and deactivate only). */
+/** Only Owner may delete customer or bulk party records (Staff may view, add, and edit only). */
 export function canDeleteCustomerRole(role: UserRole | undefined): boolean {
+  return role === 'owner';
+}
+
+/** Only Owner may add/edit/delete Employees (including the Add Employee modal on Supply Sheet). */
+export function canManageEmployees(role: UserRole | undefined): boolean {
   return role === 'owner';
 }

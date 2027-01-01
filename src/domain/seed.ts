@@ -1,6 +1,6 @@
 import type { AgencySettings, LedgerDatabase } from './types';
 
-export const CURRENT_SCHEMA_VERSION = 5;
+export const CURRENT_SCHEMA_VERSION = 6;
 
 export function createDefaultSettings(): AgencySettings {
   return {
@@ -48,10 +48,16 @@ export function createEmptyDatabase(): LedgerDatabase {
     employees: [],
     employeeSupplies: [],
     employeeReturns: [],
+    employeeSalesLogs: [],
     attendance: [],
     salaryAdvances: [],
     extras: [],
     parties: [],
+    commissionParties: [],
+    partySupplies: [],
+    partyPayments: [],
+    returnLogs: [],
+    monthlyBills: [],
     partyNameHistory: [],
     skippedDeliveries: [],
     purchases: [],

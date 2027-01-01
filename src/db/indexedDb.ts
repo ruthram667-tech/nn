@@ -23,7 +23,7 @@ import {
 } from './syncOutbox';
 
 export const IDB_NAME = 'tn_news_agency_ledger_idb';
-export const IDB_VERSION = 2;
+export const IDB_VERSION = 3;
 
 const META_STORE = 'meta';
 const BACKUPS_STORE = 'backups';
@@ -41,10 +41,16 @@ const TABLE_NAMES = [
   'employees',
   'employeeSupplies',
   'employeeReturns',
+  'employeeSalesLogs',
   'attendance',
   'salaryAdvances',
   'extras',
   'parties',
+  'commissionParties',
+  'partySupplies',
+  'partyPayments',
+  'returnLogs',
+  'monthlyBills',
   'skippedDeliveries',
   'purchases',
   'supplies',
@@ -60,8 +66,12 @@ type TableName = (typeof TABLE_NAMES)[number];
 const DATE_INDEXED_TABLES = new Set<TableName>([
   'employeeSupplies',
   'employeeReturns',
+  'employeeSalesLogs',
   'attendance',
   'salaryAdvances',
+  'partySupplies',
+  'partyPayments',
+  'returnLogs',
   'skippedDeliveries',
   'purchases',
   'supplies',

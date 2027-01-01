@@ -59,8 +59,13 @@ export const AuthScreen: React.FC = () => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Offline recovery flow state
-  const [localMode, setLocalMode] = useState<'login' | 'recover'>('login');
+  // Offline login/signup/recovery tab state (both Login & Sign Up visible upfront!)
+  const [localMode, setLocalMode] = useState<'login' | 'signup' | 'recover'>(() =>
+    db.users.length === 0 ? 'signup' : 'login'
+  );
+  const [existingDeviceAction, setExistingDeviceAction] = useState<'add_user' | 'fresh_agency'>(
+    'add_user'
+  );
   const [recoveryInput, setRecoveryInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
@@ -535,24 +540,33 @@ export const AuthScreen: React.FC = () => {
   const handleLocalCreateAgency = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!agencyName.trim()) return setError('Please enter your agency name.');
-    if (!ownerName.trim()) return setError('Please enter the owner name.');
+    const creatingAgency = isFirstRun || existingDeviceAction === 'fresh_agency';
+    if (creatingAgency && !agencyName.trim()) return setError('Please enter your agency name.');
+    if (!ownerName.trim()) return setError('Please enter your full name.');
     if (username.trim().length < 3) return setError('Username must be at least 3 characters.');
     if (password.length < 4) return setError('Password must be at least 4 characters.');
     if (password !== confirmPassword) return setError('Passwords do not match.');
 
+    if (!isFirstRun && existingDeviceAction === 'fresh_agency') {
+      const ok = window.confirm(
+        'Starting a fresh empty agency will replace the previous local agency data on this device. Continue?'
+      );
+      if (!ok) return;
+    }
+
     setBusy(true);
     try {
       const res = await createOwnerAccount({
-        agencyName: agencyName.trim(),
+        agencyName: agencyName.trim() || db.settings.agencyNameEn || 'My Agency',
         ownerName: ownerName.trim(),
         phone: phone.trim(),
         address: address.trim(),
         username: username.trim(),
         password,
+        existingDeviceAction,
       });
       if (!res.ok) {
-        setError(res.error ?? 'Could not create agency account.');
+        setError(res.error ?? 'Could not create account.');
       } else if (res.recoveryCode) {
         setIssuedRecoveryCode(res.recoveryCode);
       }
@@ -625,8 +639,8 @@ export const AuthScreen: React.FC = () => {
                       : cloudTab === 'forgot'
                       ? 'Reset Password'
                       : db.settings.agencyNameEn || 'UnitaryX Invoice'
-                    : isFirstRun
-                    ? 'UnitaryX Invoice'
+                    : localMode === 'signup'
+                    ? 'Create Account'
                     : localMode === 'recover'
                     ? 'Reset Owner Password'
                     : db.settings.agencyNameEn || 'UnitaryX Invoice'}
@@ -634,10 +648,10 @@ export const AuthScreen: React.FC = () => {
                 <p className="text-xs text-[var(--ink-secondary)]">
                   {showingCloud
                     ? 'UnitaryX Invoice • Cloud sync with offline protection'
-                    : isFirstRun
+                    : localMode === 'signup'
                     ? hasExistingData
                       ? 'Your existing records will be kept intact'
-                      : 'Create your agency account to begin'
+                      : 'Fresh user? Create your agency account to begin'
                     : 'Sign in to UnitaryX Invoice'}
                 </p>
               </div>
@@ -712,8 +726,8 @@ export const AuthScreen: React.FC = () => {
               <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-1">
                 {(
                   [
-                    ['signin', 'Sign In'],
-                    ['signup', 'Sign Up'],
+                    ['signin', 'Login (Old User)'],
+                    ['signup', 'Sign Up (Fresh User)'],
                     ['forgot', 'Forgot'],
                   ] as Array<[CloudAuthTab, string]>
                 ).map(([id, label]) => (
@@ -916,210 +930,317 @@ export const AuthScreen: React.FC = () => {
                 </div>
               )}
             </div>
-          ) : isFirstRun ? (
-            <form onSubmit={handleLocalCreateAgency} className="space-y-3.5">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Agency Name *
-                  <input
-                    type="text"
-                    required
-                    value={agencyName}
-                    onChange={(e) => setAgencyName(e.target.value)}
-                    placeholder="e.g. City News Agency"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                  />
-                </label>
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Owner Name *
-                  <input
-                    type="text"
-                    required
-                    value={ownerName}
-                    onChange={(e) => setOwnerName(e.target.value)}
-                    placeholder="Your full name"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                  />
-                </label>
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Phone
-                  <input
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="Phone number"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                  />
-                </label>
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Username *
-                  <input
-                    type="text"
-                    required
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="e.g. owner"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                  />
-                </label>
-              </div>
-
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                Address
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Shop address (optional)"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                />
-              </label>
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Password *
-                  <div className="relative mt-1">
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="4+ characters"
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2 pl-3 pr-10 text-base font-normal text-[var(--ink-primary)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="cursor-pointer absolute right-2 top-2.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    >
-                      {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
-                    </button>
-                  </div>
-                </label>
-                <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                  Confirm Password *
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Repeat password"
-                    className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
-                  />
-                </label>
-              </div>
-
-              <Button type="submit" variant="primary" size="lg" className="mt-2 w-full" disabled={busy}>
-                {busy ? 'Creating Account...' : 'Create Agency & Owner Account'}
-              </Button>
-            </form>
-          ) : localMode === 'login' ? (
-            <form onSubmit={handleLocalLogin} className="space-y-4">
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                Username
-                <input
-                  type="text"
-                  autoFocus
-                  autoComplete="username"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Enter username"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
-                />
-              </label>
-
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                Password
-                <div className="relative mt-1">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter password"
-                    className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-11 text-base font-normal text-[var(--ink-primary)]"
-                  />
+          ) : (
+            <div>
+              {localMode !== 'recover' && (
+                <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-1">
                   <button
                     type="button"
-                    onClick={() => setShowPassword((v) => !v)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="cursor-pointer absolute right-2.5 top-3 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    onClick={() => {
+                      setError('');
+                      setLocalMode('login');
+                    }}
+                    className={`cursor-pointer rounded-md py-2 text-sm font-bold transition ${
+                      localMode === 'login'
+                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)] shadow-sm'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
                   >
-                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                    Login (Old User)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError('');
+                      setLocalMode('signup');
+                    }}
+                    className={`cursor-pointer rounded-md py-2 text-sm font-bold transition ${
+                      localMode === 'signup'
+                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)] shadow-sm'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    Sign Up (Fresh User)
                   </button>
                 </div>
-              </label>
+              )}
 
-              <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
-                {busy ? 'Signing in...' : 'Sign In'}
-              </Button>
+              {localMode === 'signup' ? (
+                <form onSubmit={handleLocalCreateAgency} className="space-y-3.5">
+                  {!isFirstRun && (
+                    <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--ink-secondary)]">
+                      <div className="mb-2 font-semibold text-[var(--ink-primary)]">
+                        Existing agency found on this device ({db.settings.agencyNameEn || 'Saved Agency'}):
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setExistingDeviceAction('add_user')}
+                          className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-left font-semibold transition ${
+                            existingDeviceAction === 'add_user'
+                              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                              : 'border-[var(--border-ledger)] bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          New User on Existing Agency
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExistingDeviceAction('fresh_agency')}
+                          className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-left font-semibold transition ${
+                            existingDeviceAction === 'fresh_agency'
+                              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                              : 'border-[var(--border-ledger)] bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          Start Fresh Empty Agency
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(isFirstRun || existingDeviceAction === 'fresh_agency') && (
+                      <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                        Agency Name *
+                        <input
+                          type="text"
+                          required
+                          value={agencyName}
+                          onChange={(e) => setAgencyName(e.target.value)}
+                          placeholder="e.g. City News Agency"
+                          className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                        />
+                      </label>
+                    )}
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      {isFirstRun || existingDeviceAction === 'fresh_agency'
+                        ? 'Owner Name *'
+                        : 'Full Name *'}
+                      <input
+                        type="text"
+                        required
+                        value={ownerName}
+                        onChange={(e) => setOwnerName(e.target.value)}
+                        placeholder="Your full name"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Phone
+                      <input
+                        type="text"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="Phone number"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Username *
+                      <input
+                        type="text"
+                        required
+                        autoComplete="username"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="e.g. kaviya"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  </div>
 
-              <div className="text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError('');
-                    setLocalMode('recover');
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1.5 text-sm font-medium text-[var(--accent-primary)] hover:underline"
-                >
-                  <KeyRound className="h-4 w-4" />
-                  Forgot password? Use recovery code
-                </button>
-              </div>
-            </form>
-          ) : (
-            <form onSubmit={handleLocalRecovery} className="space-y-4">
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                Owner Username
-                <input
-                  type="text"
-                  value={username}
-                  onChange={(e) => setUsername(e.target.value)}
-                  placeholder="owner"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal"
-                />
-              </label>
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                One-Time Recovery Code
-                <input
-                  type="text"
-                  value={recoveryInput}
-                  onChange={(e) => setRecoveryInput(e.target.value)}
-                  placeholder="XXXX-XXXX-XXXX-XXXX"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-base uppercase"
-                />
-              </label>
-              <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
-                New Password
-                <input
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="4+ characters"
-                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
-                />
-              </label>
-              <div className="flex gap-2">
-                <Button
-                  variant="secondary"
-                  className="flex-1"
-                  onClick={() => {
-                    setError('');
-                    setLocalMode('login');
-                  }}
-                >
-                  Back
-                </Button>
-                <Button type="submit" variant="primary" className="flex-1" disabled={busy}>
-                  {busy ? 'Resetting...' : 'Reset Password'}
-                </Button>
-              </div>
-            </form>
+                  {(isFirstRun || existingDeviceAction === 'fresh_agency') && (
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Address
+                      <input
+                        type="text"
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Shop address (optional)"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  )}
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Password *
+                      <div className="relative mt-1">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          autoComplete="new-password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="4+ characters"
+                          className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2 pl-3 pr-10 text-base font-normal text-[var(--ink-primary)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                          className="cursor-pointer absolute right-2 top-2.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                        >
+                          {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                        </button>
+                      </div>
+                    </label>
+                    <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                      Confirm Password *
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        autoComplete="new-password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Repeat password"
+                        className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                    </label>
+                  </div>
+
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="lg"
+                    className="mt-2 w-full"
+                    disabled={busy}
+                  >
+                    {busy
+                      ? 'Creating Account...'
+                      : isFirstRun || existingDeviceAction === 'fresh_agency'
+                        ? 'Create Agency & Sign Up'
+                        : 'Create User Account'}
+                  </Button>
+                  <div className="text-center text-sm text-[var(--ink-secondary)]">
+                    Already have an account?{' '}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setLocalMode('login');
+                      }}
+                      className="cursor-pointer font-semibold text-[var(--accent-primary)] hover:underline"
+                    >
+                      Login here
+                    </button>
+                  </div>
+                </form>
+              ) : localMode === 'login' ? (
+                <form onSubmit={handleLocalLogin} className="space-y-4">
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Username
+                    <input
+                      type="text"
+                      autoFocus
+                      autoComplete="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Enter username"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-2.5 text-base font-normal text-[var(--ink-primary)]"
+                    />
+                  </label>
+
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Password
+                    <div className="relative mt-1">
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Enter password"
+                        className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2.5 pl-3.5 pr-11 text-base font-normal text-[var(--ink-primary)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        className="cursor-pointer absolute right-2.5 top-3 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      >
+                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                      </button>
+                    </div>
+                  </label>
+
+                  <Button type="submit" variant="primary" size="lg" className="w-full" disabled={busy}>
+                    {busy ? 'Signing in...' : 'Login'}
+                  </Button>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setLocalMode('recover');
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 font-medium text-[var(--accent-primary)] hover:underline"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                      Forgot password?
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setLocalMode('signup');
+                      }}
+                      className="cursor-pointer font-semibold text-[var(--accent-primary)] hover:underline"
+                    >
+                      Fresh user? Sign Up
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <form onSubmit={handleLocalRecovery} className="space-y-4">
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    Owner Username
+                    <input
+                      type="text"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="owner"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal"
+                    />
+                  </label>
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    One-Time Recovery Code
+                    <input
+                      type="text"
+                      value={recoveryInput}
+                      onChange={(e) => setRecoveryInput(e.target.value)}
+                      placeholder="XXXX-XXXX-XXXX-XXXX"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-base uppercase"
+                    />
+                  </label>
+                  <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
+                    New Password
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="4+ characters"
+                      className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base"
+                    />
+                  </label>
+                  <div className="flex gap-2">
+                    <Button
+                      variant="secondary"
+                      className="flex-1"
+                      onClick={() => {
+                        setError('');
+                        setLocalMode('login');
+                      }}
+                    >
+                      Back
+                    </Button>
+                    <Button type="submit" variant="primary" className="flex-1" disabled={busy}>
+                      {busy ? 'Resetting...' : 'Reset Password'}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </div>
           )}
         </div>
       </Card>

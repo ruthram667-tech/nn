@@ -4,13 +4,18 @@ import type {
   CashBookEntry,
   CashBookHead,
   CashBookSummary,
+  CommissionParty,
+  CustomerBillingType,
   DashboardOverview,
   DashboardSummary,
   Employee,
+  EmployeeSalesEntry,
   EmployeeSupplySheetRow,
   EmployeeSupplySheetSummary,
   ExtraItem,
   LedgerDatabase,
+  MonthlyBillLineItem,
+  MonthlyBillRecord,
   MonthlyCustomerBill,
   MonthlyCustomerBillExtraLine,
   MonthlyCustomerBillLine,
@@ -25,6 +30,8 @@ import type {
   PurchaseRow,
   RateRule,
   ReturnEntry,
+  ReturnLogEntry,
+  ReturnSourceType,
   SalarySheetRow,
   SkippedDeliveryEntry,
   StockRow,
@@ -542,6 +549,7 @@ export function computeCashBookSummary(
 ): CashBookSummary {
   let totalIncomePaise = 0;
   let totalExpensePaise = 0;
+  const headById = new Map(heads.map((h) => [h.id, h]));
   const byHeadMap = new Map<
     string,
     { head: CashBookHead; incomePaise: Paise; expensePaise: Paise; count: number }
@@ -554,12 +562,41 @@ export function computeCashBookSummary(
     if (e.type === 'income') totalIncomePaise += e.amountPaise || 0;
     else totalExpensePaise += e.amountPaise || 0;
 
-    const bucket = byHeadMap.get(e.headId);
-    if (bucket) {
-      if (e.type === 'income') bucket.incomePaise += e.amountPaise || 0;
-      else bucket.expensePaise += e.amountPaise || 0;
-      bucket.count += 1;
+    const existingHead = e.headId ? headById.get(e.headId) : undefined;
+    const customName = e.headName?.trim();
+    const bucketKey =
+      existingHead && !customName
+        ? existingHead.id
+        : customName
+          ? `custom:${customName.toLowerCase()}`
+          : existingHead?.id ?? 'custom:general';
+
+    let bucket = byHeadMap.get(bucketKey);
+    if (!bucket) {
+      const displayName =
+        customName || existingHead?.nameEn || existingHead?.nameTa || e.headId || 'General';
+      bucket = {
+        head:
+          existingHead && !customName
+            ? existingHead
+            : {
+                id: bucketKey,
+                nameTa: displayName,
+                nameEn: displayName,
+                category: e.source === 'purchase_sales' ? 'collection' : 'other',
+                defaultType: e.type,
+                active: true,
+              },
+        incomePaise: 0,
+        expensePaise: 0,
+        count: 0,
+      };
+      byHeadMap.set(bucketKey, bucket);
     }
+
+    if (e.type === 'income') bucket.incomePaise += e.amountPaise || 0;
+    else bucket.expensePaise += e.amountPaise || 0;
+    bucket.count += 1;
   }
 
   const netChangePaise = totalIncomePaise - totalExpensePaise;
@@ -1115,12 +1152,107 @@ export function computeAllMonthlyCustomerBills(
     .map((party) => computeMonthlyCustomerBill(party, monthISO, db));
 }
 
+function computeUnifiedMonthBillingTotals(
+  monthISO: string,
+  db: LedgerDatabase
+): {
+  openingBalancePaise: Paise;
+  customerMonthlyBilledPaise: Paise;
+  currentCollectionPaise: Paise;
+  billableCustomerCount: number;
+} {
+  const daysInMonth = getDaysInMonth(monthISO);
+  const monthStart = `${monthISO}-01`;
+  const monthEnd = `${monthISO}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const persistedByCustomer = new Map<string, MonthlyBillRecord>();
+  for (const b of db.monthlyBills ?? []) {
+    if (b.monthISO === monthISO && !b.deletedAt) {
+      persistedByCustomer.set(b.customerId, b);
+    }
+  }
+
+  const billableCustomers = [...db.parties]
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.nameEn.localeCompare(b.nameEn))
+    .filter((p) => p.active && (!p.isHome || db.settings.billIndividualHouseCustomers));
+
+  let openingBalancePaise = 0;
+  let customerMonthlyBilledPaise = 0;
+  let currentCollectionPaise = 0;
+
+  const accountedPaymentIds = new Set<string>();
+  const accountedCustomerIds = new Set<string>();
+
+  for (const party of billableCustomers) {
+    accountedCustomerIds.add(party.id);
+    const persisted = persistedByCustomer.get(party.id);
+    if (persisted) {
+      openingBalancePaise += persisted.previousUnpaidCarryOverPaise;
+      // Single source of truth: ONLY currentMonthChargePaise counts toward monthly revenue
+      customerMonthlyBilledPaise += persisted.currentMonthChargePaise;
+
+      const linkedPayments = db.payments.filter(
+        (p) => p.monthlyBillId === persisted.id && !p.deletedAt
+      );
+      const monthPayments = db.payments.filter(
+        (p) =>
+          p.partyId === party.id &&
+          !p.deletedAt &&
+          p.date >= monthStart &&
+          p.date <= monthEnd
+      );
+      for (const p of monthPayments) accountedPaymentIds.add(p.id);
+      const monthPaidSum = monthPayments.reduce((s, p) => s + (p.amountPaise || 0), 0);
+      const linkedPaidSum = linkedPayments.reduce((s, p) => s + (p.amountPaise || 0), 0);
+      const unlinkedBillPaid = Math.max(0, persisted.paidAmountPaise - linkedPaidSum);
+      const paidMonthMatches = (persisted.paidAt ?? `${monthISO}-01`).slice(0, 7) === monthISO;
+      currentCollectionPaise += monthPaidSum + (paidMonthMatches ? unlinkedBillPaid : 0);
+    } else {
+      const computed = computeMonthlyCustomerBill(party, monthISO, db);
+      openingBalancePaise += computed.previousBalancePaise;
+      customerMonthlyBilledPaise += computed.netBillPaise;
+      currentCollectionPaise += computed.paidPaise;
+      for (const p of computed.payments) accountedPaymentIds.add(p.id);
+    }
+  }
+
+  // Include persisted monthly bills for customers deactivated mid-month so revenue stays exact
+  for (const [custId, persisted] of persistedByCustomer.entries()) {
+    if (accountedCustomerIds.has(custId)) continue;
+    openingBalancePaise += persisted.previousUnpaidCarryOverPaise;
+    customerMonthlyBilledPaise += persisted.currentMonthChargePaise;
+    const monthPayments = db.payments.filter(
+      (p) =>
+        p.partyId === custId &&
+        !p.deletedAt &&
+        p.date >= monthStart &&
+        p.date <= monthEnd &&
+        !accountedPaymentIds.has(p.id)
+    );
+    const linkedPaidSum = db.payments
+      .filter((p) => p.monthlyBillId === persisted.id && !p.deletedAt)
+      .reduce((s, p) => s + (p.amountPaise || 0), 0);
+    const unlinkedBillPaid = Math.max(0, persisted.paidAmountPaise - linkedPaidSum);
+    const paidMonthMatches = (persisted.paidAt ?? `${monthISO}-01`).slice(0, 7) === monthISO;
+    currentCollectionPaise +=
+      monthPayments.reduce((s, p) => s + (p.amountPaise || 0), 0) +
+      (paidMonthMatches ? unlinkedBillPaid : 0);
+  }
+
+  return {
+    openingBalancePaise,
+    customerMonthlyBilledPaise,
+    currentCollectionPaise,
+    billableCustomerCount: Math.max(billableCustomers.length, persistedByCustomer.size),
+  };
+}
+
 /**
  * Compute the 6 Dashboard KPI cards for the selected date's month:
  * - Total Resources: Purchase Received copies in month (plus selected-day hint)
  * - Total Revenue: Purchase Direct Sales Amount + Customer Monthly Net Billed Amount
- *   (strictly excludes Employee Supply Sheet Sales Amount to prevent double-counting!)
- * - Opening Balance: sum of customers' opening balances entering the month
+ *   (strictly excludes Employee Supply Sheet Sales Amount & rolled-over arrears!)
+ * - Opening Balance: sum of customers' opening/carried-over balances entering the month
  * - Current Collection: customer payments received in the month
  * - Total: Opening Balance + Total Revenue
  * - Closing Balance: Total - Current Collection
@@ -1134,10 +1266,7 @@ export function computeDashboardOverview(
   const monthStart = `${monthISO}-01`;
   const monthEnd = `${monthISO}-${String(daysInMonth).padStart(2, '0')}`;
 
-  const monthlyBills = computeAllMonthlyCustomerBills(monthISO, db);
-  const openingBalancePaise = monthlyBills.reduce((sum, b) => sum + b.previousBalancePaise, 0);
-  const customerMonthlyBilledPaise = monthlyBills.reduce((sum, b) => sum + b.netBillPaise, 0);
-  const currentCollectionPaise = monthlyBills.reduce((sum, b) => sum + b.paidPaise, 0);
+  const unified = computeUnifiedMonthBillingTotals(monthISO, db);
 
   // Sum Purchase Received and Purchase Direct Sales Amount across every date in the month
   // (NEVER reads Employee Supply Sheet Sales Amount!)
@@ -1161,9 +1290,9 @@ export function computeDashboardOverview(
     }
   }
 
-  const totalRevenuePaise = purchaseDirectSalesPaise + customerMonthlyBilledPaise;
-  const totalPaise = openingBalancePaise + totalRevenuePaise;
-  const closingBalancePaise = totalPaise - currentCollectionPaise;
+  const totalRevenuePaise = purchaseDirectSalesPaise + unified.customerMonthlyBilledPaise;
+  const totalPaise = unified.openingBalancePaise + totalRevenuePaise;
+  const closingBalancePaise = totalPaise - unified.currentCollectionPaise;
 
   return {
     date: selectedDate,
@@ -1171,13 +1300,13 @@ export function computeDashboardOverview(
     purchaseReceivedMonthQty,
     purchaseReceivedDayQty,
     purchaseDirectSalesPaise,
-    customerMonthlyBilledPaise,
+    customerMonthlyBilledPaise: unified.customerMonthlyBilledPaise,
     totalRevenuePaise,
-    openingBalancePaise,
-    currentCollectionPaise,
+    openingBalancePaise: unified.openingBalancePaise,
+    currentCollectionPaise: unified.currentCollectionPaise,
     totalPaise,
     closingBalancePaise,
-    billableCustomerCount: monthlyBills.length,
+    billableCustomerCount: unified.billableCustomerCount,
   };
 }
 
@@ -1396,7 +1525,7 @@ export function computeSalarySheet(monthISO: string, db: LedgerDatabase): Salary
   });
 }
 
-/** Compute collections grouped by assigned employee over [fromDate, toDate]. */
+/** Compute collections grouped by assigned/matched employee over [fromDate, toDate]. */
 export function computeEmployeeCollections(
   fromDate: string,
   toDate: string,
@@ -1420,10 +1549,8 @@ export function computeEmployeeCollections(
     });
   }
 
-  for (const pay of db.payments) {
-    if (pay.date < fromDate || pay.date > toDate) continue;
-    const party = partyById.get(pay.partyId);
-    const empId = party?.assignedEmployeeId ?? '__unassigned__';
+  const billPaymentCoveredIds = new Set<string>();
+  const addToBucket = (empId: string, amountPaise: Paise, countDelta = 1) => {
     const emp = empById.get(empId);
     const existing = buckets.get(empId) ?? {
       employeeId: empId,
@@ -1432,9 +1559,30 @@ export function computeEmployeeCollections(
       count: 0,
       totalPaise: 0,
     };
-    existing.count += 1;
-    existing.totalPaise += pay.amountPaise || 0;
+    existing.count += countDelta;
+    existing.totalPaise += amountPaise;
     buckets.set(empId, existing);
+  };
+
+  for (const pay of db.payments) {
+    if (pay.deletedAt || pay.date < fromDate || pay.date > toDate) continue;
+    if (pay.monthlyBillId) billPaymentCoveredIds.add(pay.monthlyBillId);
+    const party = partyById.get(pay.partyId);
+    const resolved = party ? resolveAssignedEmployee(party, db.employees ?? []) : undefined;
+    const empId = pay.collectedByEmployeeId ?? resolved?.id ?? '__unassigned__';
+    addToBucket(empId, pay.amountPaise || 0, 1);
+  }
+
+  // Also include directly marked PAID/partial MonthlyBillRecords that lack a separate PaymentEntry
+  for (const bill of db.monthlyBills ?? []) {
+    if (bill.deletedAt || bill.paidAmountPaise <= 0 || billPaymentCoveredIds.has(bill.id)) continue;
+    const settleDate = bill.paidAt ? bill.paidAt.slice(0, 10) : `${bill.monthISO}-01`;
+    if (settleDate < fromDate || settleDate > toDate) continue;
+    const party = partyById.get(bill.customerId);
+    const resolved = party ? resolveAssignedEmployee(party, db.employees ?? []) : undefined;
+    const empId =
+      bill.collectedByEmployeeId ?? bill.assignedEmployeeId ?? resolved?.id ?? '__unassigned__';
+    addToBucket(empId, bill.paidAmountPaise, 1);
   }
 
   return [...buckets.values()].sort((a, b) => b.totalPaise - a.totalPaise);
@@ -1501,9 +1649,10 @@ export function computeProfitSummary(
   let customerMonthlyBilledPaise = 0;
   const months = listMonthsInRange(fromDate, toDate);
   for (const monthISO of months) {
-    for (const bill of computeAllMonthlyCustomerBills(monthISO, db)) {
-      customerMonthlyBilledPaise += bill.netBillPaise;
-    }
+    customerMonthlyBilledPaise += computeUnifiedMonthBillingTotals(
+      monthISO,
+      db
+    ).customerMonthlyBilledPaise;
   }
 
   const salesPaise = purchaseDirectSalesPaise + customerMonthlyBilledPaise;
@@ -1557,3 +1706,835 @@ export function computeProfitSummary(
     profitPaise,
   };
 }
+
+// ============================================================================
+// Schema v6 Pure Helpers: Location Matching, Purchase->CashBook Auto-Sync,
+// Employee Sales Comparison, Bulk Parties, Standalone Returns, Monthly Bills
+// ============================================================================
+
+function normLocText(v: string | undefined | null): string {
+  return (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/** Split an employee's comma/semicolon/slash separated area string into clean location labels. */
+export function getEmployeeLocationsList(employee: Pick<Employee, 'area'>): string[] {
+  return (employee.area ?? '')
+    .split(/[,;|/\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Return true if an employee's assigned area list matches a customer's location string. */
+export function employeeMatchesLocation(
+  employee: Pick<Employee, 'area'>,
+  customerLocation: string | undefined | null
+): boolean {
+  const target = normLocText(customerLocation);
+  if (!target) return false;
+  const empTokens = getEmployeeLocationsList(employee).map(normLocText).filter(Boolean);
+  if (empTokens.length === 0) return false;
+  const customerTokens = target
+    .split(/[,;|/\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const et of empTokens) {
+    if (et === target) return true;
+    for (const ct of customerTokens) {
+      if (ct === et) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolve the responsible Employee for a Customer:
+ *   1. Explicit `party.assignedEmployeeId` if present in `employees`.
+ *   2. Automatic location match against active employees (`employee.area`).
+ */
+export function resolveAssignedEmployee(
+  party: Pick<Party, 'assignedEmployeeId' | 'area'>,
+  employees: Employee[]
+): Employee | undefined {
+  if (party.assignedEmployeeId) {
+    const explicit = employees.find((e) => e.id === party.assignedEmployeeId);
+    if (explicit) return explicit;
+  }
+  const activeEmps = employees.filter((e) => e.active && !e.deletedAt);
+  for (const emp of activeEmps) {
+    if (employeeMatchesLocation(emp, party.area)) {
+      return emp;
+    }
+  }
+  return undefined;
+}
+
+export interface CustomerLastMonthStatus {
+  prevMonthISO: string;
+  status: 'Paid' | 'Unpaid' | 'No Bill';
+  pendingBalancePaise: Paise;
+  prevMonthBalancePaise: Paise;
+  rolledOverLabel: string | null;
+}
+
+/** Inspect last month's Paid / Unpaid indicator and current pending balance for a Customer. */
+export function getCustomerLastMonthPaymentStatus(
+  party: Party,
+  referenceMonthISO: string,
+  db: LedgerDatabase
+): CustomerLastMonthStatus {
+  const [y, m] = referenceMonthISO.split('-').map((n) => parseInt(n, 10));
+  const prevDate = new Date(y, m - 2, 1);
+  const prevMonthISO = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+  const customerBills = (db.monthlyBills ?? []).filter(
+    (b) => b.customerId === party.id && !b.deletedAt
+  );
+  const prevPersisted = customerBills.find((b) => b.monthISO === prevMonthISO);
+  const refPersisted = customerBills.find((b) => b.monthISO === referenceMonthISO);
+
+  // Active overall pending balance (never double-count ROLLED_OVER bills)
+  const pendingBillsTotal = customerBills
+    .filter((b) => b.status === 'PENDING')
+    .reduce((sum, b) => sum + Math.max(0, b.balanceDuePaise), 0);
+
+  let status: 'Paid' | 'Unpaid' | 'No Bill' = 'No Bill';
+  let prevMonthBalancePaise = 0;
+
+  if (prevPersisted) {
+    prevMonthBalancePaise = Math.max(0, prevPersisted.balanceDuePaise);
+    status = prevPersisted.status === 'PAID' || prevMonthBalancePaise <= 0 ? 'Paid' : 'Unpaid';
+  } else {
+    const computedPrev = computeMonthlyCustomerBill(party, prevMonthISO, db);
+    const hadActivity =
+      computedPrev.netBillPaise > 0 ||
+      computedPrev.paidPaise > 0 ||
+      party.openingBalancePaise > 0;
+    if (hadActivity) {
+      prevMonthBalancePaise = Math.max(0, computedPrev.closingBalancePaise);
+      status = computedPrev.closingBalancePaise <= 0 ? 'Paid' : 'Unpaid';
+    }
+  }
+
+  let pendingBalancePaise = pendingBillsTotal;
+  if (customerBills.length === 0) {
+    const currentComputed = computeMonthlyCustomerBill(party, referenceMonthISO, db);
+    pendingBalancePaise = Math.max(0, currentComputed.closingBalancePaise);
+  }
+
+  let rolledOverLabel: string | null = null;
+  if (refPersisted?.previousUnpaidCarryOverPaise && refPersisted.previousUnpaidCarryOverPaise > 0) {
+    rolledOverLabel = `${refPersisted.rolledOverFromMonth ?? prevMonthISO} Unpaid`;
+  } else if (status === 'Unpaid') {
+    rolledOverLabel = `${prevMonthISO} Unpaid`;
+  }
+
+  return {
+    prevMonthISO,
+    status,
+    pendingBalancePaise,
+    prevMonthBalancePaise,
+    rolledOverLabel,
+  };
+}
+
+export interface EmployeeMatchedCustomerRow {
+  customer: Party;
+  assignedEmployee: Employee;
+  matchedBy: 'explicit' | 'location';
+  location: string;
+  billingFrequency: CustomerBillingType;
+  dailyQtyForPaper: number;
+  amountPayablePaise: Paise;
+  currentPaymentStatus: 'Paid' | 'Unpaid';
+  pendingArrearsStatus: 'Paid' | 'Unpaid';
+  pendingArrearsPaise: Paise;
+  rolledOverLabel: string | null;
+  persistedBill: MonthlyBillRecord | null;
+  computedBill: MonthlyCustomerBill;
+}
+
+export interface EmployeeNewspaperCustomerGroup {
+  publication: Publication | null;
+  publicationName: string;
+  customers: EmployeeMatchedCustomerRow[];
+}
+
+/**
+ * Match Customers to `employee` (explicit assignment OR automatic location match)
+ * and segregate them by Newspaper type with all 8 required Employee Drawer columns.
+ */
+export function matchCustomersForEmployee(
+  employee: Employee,
+  monthISO: string,
+  db: LedgerDatabase
+): {
+  totalCustomers: number;
+  groups: EmployeeNewspaperCustomerGroup[];
+} {
+  const pubMap = new Map(db.publications.map((p) => [p.id, p]));
+  const billByCustomer = new Map<string, MonthlyBillRecord>();
+  for (const b of db.monthlyBills ?? []) {
+    if (b.monthISO === monthISO && !b.deletedAt) {
+      billByCustomer.set(b.customerId, b);
+    }
+  }
+
+  const matchedCustomers: Array<{
+    customer: Party;
+    matchedBy: 'explicit' | 'location';
+  }> = [];
+
+  for (const party of db.parties) {
+    if (!party.active || party.deletedAt) continue;
+    if (party.assignedEmployeeId === employee.id) {
+      matchedCustomers.push({ customer: party, matchedBy: 'explicit' });
+    } else if (!party.assignedEmployeeId && employeeMatchesLocation(employee, party.area)) {
+      matchedCustomers.push({ customer: party, matchedBy: 'location' });
+    }
+  }
+
+  const groupsMap = new Map<string, EmployeeNewspaperCustomerGroup>();
+  const ensureGroup = (pub: Publication | null): EmployeeNewspaperCustomerGroup => {
+    const key = pub ? pub.id : '__unassigned_paper__';
+    let g = groupsMap.get(key);
+    if (!g) {
+      g = {
+        publication: pub,
+        publicationName: pub ? pub.nameEn?.trim() || pub.nameTa?.trim() || pub.id : 'Other / Unassigned Paper',
+        customers: [],
+      };
+      groupsMap.set(key, g);
+    }
+    return g;
+  };
+
+  for (const { customer, matchedBy } of matchedCustomers) {
+    const persistedBill = billByCustomer.get(customer.id) ?? null;
+    const computedBill = computeMonthlyCustomerBill(customer, monthISO, db);
+    const lastStatus = getCustomerLastMonthPaymentStatus(customer, monthISO, db);
+
+    const amountPayablePaise = persistedBill
+      ? Math.max(0, persistedBill.balanceDuePaise)
+      : Math.max(0, computedBill.closingBalancePaise);
+    const currentPaymentStatus: 'Paid' | 'Unpaid' = persistedBill
+      ? persistedBill.status === 'PAID' || persistedBill.balanceDuePaise <= 0
+        ? 'Paid'
+        : 'Unpaid'
+      : computedBill.closingBalancePaise <= 0 &&
+          (computedBill.netBillPaise > 0 || computedBill.paidPaise > 0)
+        ? 'Paid'
+        : amountPayablePaise > 0
+          ? 'Unpaid'
+          : 'Paid';
+
+    const pendingArrearsPaise = persistedBill
+      ? Math.max(0, persistedBill.previousUnpaidCarryOverPaise)
+      : lastStatus.prevMonthBalancePaise;
+    const pendingArrearsStatus: 'Paid' | 'Unpaid' =
+      pendingArrearsPaise > 0 ? 'Unpaid' : 'Paid';
+
+    const assignedEntries = Object.entries(customer.defaultQty ?? {}).filter(
+      ([, qty]) => (qty ?? 0) > 0
+    );
+
+    const makeRow = (dailyQtyForPaper: number): EmployeeMatchedCustomerRow => ({
+      customer,
+      assignedEmployee: employee,
+      matchedBy,
+      location: customer.area || '—',
+      billingFrequency: customer.billingType ?? 'monthly',
+      dailyQtyForPaper,
+      amountPayablePaise,
+      currentPaymentStatus,
+      pendingArrearsStatus,
+      pendingArrearsPaise,
+      rolledOverLabel: lastStatus.rolledOverLabel,
+      persistedBill,
+      computedBill,
+    });
+
+    if (assignedEntries.length === 0) {
+      ensureGroup(null).customers.push(makeRow(0));
+    } else {
+      for (const [pubId, qty] of assignedEntries) {
+        const pub = pubMap.get(pubId) ?? null;
+        ensureGroup(pub).customers.push(makeRow(qty));
+      }
+    }
+  }
+
+  const groups = [...groupsMap.values()].sort((a, b) => {
+    if (!a.publication && !b.publication) return 0;
+    if (!a.publication) return 1;
+    if (!b.publication) return -1;
+    return (
+      a.publication.sortOrder - b.publication.sortOrder ||
+      a.publicationName.localeCompare(b.publicationName)
+    );
+  });
+
+  for (const g of groups) {
+    g.customers.sort((a, b) =>
+      (a.customer.nameEn || a.customer.nameTa).localeCompare(b.customer.nameEn || b.customer.nameTa)
+    );
+  }
+
+  return {
+    totalCustomers: matchedCustomers.length,
+    groups,
+  };
+}
+
+export interface EmployeeSalesComparisonRow {
+  employeeId: string;
+  fixedSalesAmountPaise: Paise;
+  actualSalesAmountPaise: Paise;
+  hasActualEntry: boolean;
+  differencePaise: Paise;
+}
+
+export interface EmployeeSalesComparisonSummary {
+  byEmployeeId: Record<string, EmployeeSalesComparisonRow>;
+  totalFixedSalesPaise: Paise;
+  totalActualSalesPaise: Paise;
+  totalDifferencePaise: Paise;
+}
+
+/** Compare expected daily Fixed Sales Amount (Sales × selling rate) vs actual cash handed over. */
+export function computeEmployeeSupplySalesComparison(
+  date: string,
+  publicationId: string,
+  db: LedgerDatabase
+): EmployeeSalesComparisonSummary {
+  const sheet = computeEmployeeSupplySheet(date, publicationId, db);
+  const actualByEmp = new Map<string, EmployeeSalesEntry>();
+  for (const log of db.employeeSalesLogs ?? []) {
+    if (log.date === date && log.publicationId === publicationId && !log.deletedAt) {
+      actualByEmp.set(log.employeeId, log);
+    }
+  }
+
+  const byEmployeeId: Record<string, EmployeeSalesComparisonRow> = {};
+  let totalFixedSalesPaise = 0;
+  let totalActualSalesPaise = 0;
+
+  if (sheet) {
+    for (const row of sheet.rows) {
+      const fixedSalesAmountPaise = lineTotalPaise(row.salesQty, sheet.ratePaise);
+      const log = actualByEmp.get(row.employee.id);
+      const hasActualEntry = Boolean(log);
+      const actualSalesAmountPaise = log ? Math.max(0, log.actualSalesPaise) : 0;
+      totalFixedSalesPaise += fixedSalesAmountPaise;
+      totalActualSalesPaise += actualSalesAmountPaise;
+      byEmployeeId[row.employee.id] = {
+        employeeId: row.employee.id,
+        fixedSalesAmountPaise,
+        actualSalesAmountPaise,
+        hasActualEntry,
+        differencePaise: actualSalesAmountPaise - fixedSalesAmountPaise,
+      };
+    }
+  }
+
+  return {
+    byEmployeeId,
+    totalFixedSalesPaise,
+    totalActualSalesPaise,
+    totalDifferencePaise: totalActualSalesPaise - totalFixedSalesPaise,
+  };
+}
+
+export interface EmployeeDirectoryStats {
+  employee: Employee;
+  locations: string[];
+  customerCount: number;
+  dailyExpectedSalesPaise: Paise;
+  dailyActualSalesPaise: Paise;
+  totalCollectedPaise: Paise;
+}
+
+/** Compute Employee Directory metrics (locations, customer count, daily sales, collected bills total). */
+export function computeEmployeeDirectoryStats(
+  date: string,
+  db: LedgerDatabase
+): EmployeeDirectoryStats[] {
+  const activeEmps = [...(db.employees ?? [])]
+    .filter((e) => !e.deletedAt)
+    .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
+
+  const pubMap = new Map(db.publications.map((p) => [p.id, p]));
+  const monthISO = date.slice(0, 7);
+  const daysInMonth = getDaysInMonth(monthISO);
+  const collections = computeEmployeeCollections(
+    `${monthISO}-01`,
+    `${monthISO}-${String(daysInMonth).padStart(2, '0')}`,
+    db
+  );
+  const collectedByEmp = new Map(collections.map((c) => [c.employeeId, c.totalPaise]));
+
+  // Pre-compute customer count once per active party via resolveAssignedEmployee
+  const customerCountByEmp = new Map<string, number>();
+  for (const party of db.parties) {
+    if (!party.active || party.deletedAt) continue;
+    const matched = resolveAssignedEmployee(party, db.employees ?? []);
+    if (matched) {
+      customerCountByEmp.set(matched.id, (customerCountByEmp.get(matched.id) ?? 0) + 1);
+    }
+  }
+
+  // Daily expected sales across all publications on `date`
+  const expectedByEmp = new Map<string, Paise>();
+  const retMap = new Map<string, number>();
+  for (const r of db.employeeReturns ?? []) {
+    if (r.date === date && !r.deletedAt) {
+      const k = `${r.employeeId}|${r.publicationId}`;
+      retMap.set(k, (retMap.get(k) ?? 0) + (r.quantity || 0));
+    }
+  }
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.date !== date || s.deletedAt) continue;
+    const pub = pubMap.get(s.publicationId);
+    if (!pub) continue;
+    const { rule } = resolveRateRule(pub.id, date, db.rateRules);
+    const ratePaise = rule?.ratePaise ?? 0;
+    const retQty = retMap.get(`${s.employeeId}|${s.publicationId}`) ?? 0;
+    const salesQty = Math.max(0, (s.quantity || 0) - retQty);
+    expectedByEmp.set(
+      s.employeeId,
+      (expectedByEmp.get(s.employeeId) ?? 0) + lineTotalPaise(salesQty, ratePaise)
+    );
+  }
+
+  const actualByEmp = new Map<string, Paise>();
+  for (const log of db.employeeSalesLogs ?? []) {
+    if (log.date === date && !log.deletedAt) {
+      actualByEmp.set(log.employeeId, (actualByEmp.get(log.employeeId) ?? 0) + log.actualSalesPaise);
+    }
+  }
+
+  return activeEmps.map((employee) => ({
+    employee,
+    locations: getEmployeeLocationsList(employee),
+    customerCount: customerCountByEmp.get(employee.id) ?? 0,
+    dailyExpectedSalesPaise: expectedByEmp.get(employee.id) ?? 0,
+    dailyActualSalesPaise: actualByEmp.get(employee.id) ?? 0,
+    totalCollectedPaise: collectedByEmp.get(employee.id) ?? 0,
+  }));
+}
+
+/** Deterministic Cash Book ID for Purchase Direct Sales auto-sync on a given date. */
+export function purchaseSalesCashEntryId(date: string): string {
+  return `cb-pur-sales-${date}`;
+}
+
+/**
+ * Automatically synchronize the calculated daily Purchase Direct Sales Amount into
+ * Cash Book -> Income without ever creating duplicate rows for the same date.
+ */
+export function reconcilePurchaseSalesCashEntry(
+  date: string,
+  db: LedgerDatabase,
+  nowISO = new Date().toISOString()
+): { cashEntries: CashBookEntry[]; changed: boolean } {
+  const entryId = purchaseSalesCashEntryId(date);
+  const purchaseRows = computePurchaseRows(date, db);
+  const totalSalesPaise = purchaseRows.reduce((sum, r) => sum + (r.salesAmountPaise || 0), 0);
+
+  const existingIdx = db.cashEntries.findIndex((c) => c.id === entryId);
+  const existing = existingIdx >= 0 ? db.cashEntries[existingIdx] : null;
+
+  if (totalSalesPaise <= 0) {
+    if (!existing) return { cashEntries: db.cashEntries, changed: false };
+    return {
+      cashEntries: db.cashEntries.filter((c) => c.id !== entryId),
+      changed: true,
+    };
+  }
+
+  if (
+    existing &&
+    existing.amountPaise === totalSalesPaise &&
+    existing.source === 'purchase_sales' &&
+    existing.date === date &&
+    existing.type === 'income'
+  ) {
+    return { cashEntries: db.cashEntries, changed: false };
+  }
+
+  const nextEntry: CashBookEntry = {
+    id: entryId,
+    date,
+    type: 'income',
+    headId: existing?.headId ?? '',
+    headName: 'Purchase Direct Sales',
+    source: 'purchase_sales',
+    description: `Purchase Daily Paper Sales (${formatDateIN(date)})`,
+    amountPaise: totalSalesPaise,
+    createdAt: existing?.createdAt ?? nowISO,
+    updatedAt: nowISO,
+  };
+
+  if (existingIdx >= 0) {
+    return {
+      cashEntries: db.cashEntries.map((c, idx) => (idx === existingIdx ? nextEntry : c)),
+      changed: true,
+    };
+  }
+  return {
+    cashEntries: [...db.cashEntries, nextEntry],
+    changed: true,
+  };
+}
+
+export interface CommissionPartySummary {
+  party: CommissionParty;
+  fromDate: string;
+  toDate: string;
+  openingBalancePaise: Paise;
+  dailySupplyQty: number;
+  totalSuppliedQty: number;
+  totalReturnedQty: number;
+  netSuppliedQty: number;
+  grossPaise: Paise;
+  commissionPaise: Paise;
+  returnCreditPaise: Paise;
+  netPayablePaise: Paise;
+  totalPaidPaise: Paise;
+  pendingBalancePaise: Paise;
+}
+
+/**
+ * Compute bulk supply, standalone party returns, commission calculation, payments,
+ * and pending balance for a dedicated Commission Party (strictly zero salary fields).
+ */
+export function computeCommissionPartySummary(
+  party: CommissionParty,
+  fromDate: string,
+  toDate: string,
+  db: LedgerDatabase,
+  focusDate?: string
+): CommissionPartySummary {
+  const targetFocus = focusDate ?? toDate;
+  const supplies = (db.partySupplies ?? []).filter(
+    (s) => s.partyId === party.id && !s.deletedAt && s.date >= party.openingBalanceDate
+  );
+  const returns = (db.returnLogs ?? []).filter(
+    (r) =>
+      r.sourceType === 'party' &&
+      r.sourceId === party.id &&
+      !r.deletedAt &&
+      r.date >= party.openingBalanceDate
+  );
+  const payments = (db.partyPayments ?? []).filter(
+    (p) => p.partyId === party.id && !p.deletedAt && p.date >= party.openingBalanceDate
+  );
+
+  const calcNetForEntry = (pubId: string, date: string, qty: number, isReturn: boolean) => {
+    const { rule } = resolveRateRule(pubId, date, db.rateRules);
+    const ratePaise = rule?.ratePaise ?? 0;
+    const gross = lineTotalPaise(qty, ratePaise);
+    const comm = mulBps(gross, party.commissionBps);
+    if (!isReturn) {
+      return { gross, comm, net: gross - comm };
+    }
+    const retCredit =
+      db.settings.returnCreditBasis === 'net_after_commission' ? gross - comm : gross;
+    return { gross, comm: 0, net: -retCredit };
+  };
+
+  let openingBalancePaise = party.openingBalancePaise;
+  for (const s of supplies) {
+    if (s.date < fromDate) {
+      openingBalancePaise += calcNetForEntry(s.publicationId, s.date, s.quantity, false).net;
+    }
+  }
+  for (const r of returns) {
+    if (r.date < fromDate) {
+      openingBalancePaise += calcNetForEntry(r.publicationId, r.date, r.quantity, true).net;
+    }
+  }
+  for (const p of payments) {
+    if (p.date < fromDate) {
+      openingBalancePaise -= p.amountPaise || 0;
+    }
+  }
+
+  let dailySupplyQty = 0;
+  let totalSuppliedQty = 0;
+  let totalReturnedQty = 0;
+  let grossPaise = 0;
+  let commissionPaise = 0;
+  let returnCreditPaise = 0;
+
+  for (const s of supplies) {
+    if (s.date === targetFocus) dailySupplyQty += s.quantity || 0;
+    if (s.date >= fromDate && s.date <= toDate) {
+      totalSuppliedQty += s.quantity || 0;
+      const calc = calcNetForEntry(s.publicationId, s.date, s.quantity, false);
+      grossPaise += calc.gross;
+      commissionPaise += calc.comm;
+    }
+  }
+
+  for (const r of returns) {
+    if (r.date >= fromDate && r.date <= toDate) {
+      totalReturnedQty += r.quantity || 0;
+      const calc = calcNetForEntry(r.publicationId, r.date, r.quantity, true);
+      returnCreditPaise += Math.abs(calc.net);
+    }
+  }
+
+  const totalPaidPaise = payments
+    .filter((p) => p.date >= fromDate && p.date <= toDate)
+    .reduce((sum, p) => sum + (p.amountPaise || 0), 0);
+
+  const netPayablePaise = grossPaise - commissionPaise - returnCreditPaise;
+  const pendingBalancePaise = openingBalancePaise + netPayablePaise - totalPaidPaise;
+
+  return {
+    party,
+    fromDate,
+    toDate,
+    openingBalancePaise,
+    dailySupplyQty,
+    totalSuppliedQty,
+    totalReturnedQty,
+    netSuppliedQty: totalSuppliedQty - totalReturnedQty,
+    grossPaise,
+    commissionPaise,
+    returnCreditPaise,
+    netPayablePaise,
+    totalPaidPaise,
+    pendingBalancePaise,
+  };
+}
+
+/** Recalculate MonthlyBillRecord amounts immediately when `serviceChargePaise` or `paidAmountPaise` changes. */
+export function recalculateMonthlyBillRecord(
+  bill: MonthlyBillRecord,
+  updates: {
+    serviceChargePaise?: Paise;
+    paidAmountPaise?: Paise;
+    status?: MonthlyBillRecord['status'];
+    paidAt?: string;
+    collectedByEmployeeId?: string;
+  },
+  nowISO = new Date().toISOString()
+): MonthlyBillRecord {
+  const serviceChargePaise =
+    updates.serviceChargePaise !== undefined
+      ? Math.max(0, Math.trunc(updates.serviceChargePaise))
+      : bill.serviceChargePaise;
+  const paidAmountPaise =
+    updates.paidAmountPaise !== undefined
+      ? Math.max(0, Math.trunc(updates.paidAmountPaise))
+      : bill.paidAmountPaise;
+  const currentMonthChargePaise = bill.paperTotalPaise + serviceChargePaise;
+  const totalAmountDuePaise = currentMonthChargePaise + bill.previousUnpaidCarryOverPaise;
+  const balanceDuePaise = totalAmountDuePaise - paidAmountPaise;
+
+  let nextStatus: MonthlyBillRecord['status'] = updates.status ?? bill.status;
+  if (nextStatus !== 'ROLLED_OVER') {
+    if (balanceDuePaise <= 0 && (paidAmountPaise > 0 || totalAmountDuePaise === 0)) {
+      nextStatus = 'PAID';
+    } else if (nextStatus === 'PAID' && balanceDuePaise > 0) {
+      nextStatus = 'PENDING';
+    }
+  }
+
+  return {
+    ...bill,
+    serviceChargePaise,
+    currentMonthChargePaise,
+    totalAmountDuePaise,
+    paidAmountPaise,
+    balanceDuePaise,
+    status: nextStatus,
+    paidAt: nextStatus === 'PAID' ? updates.paidAt ?? bill.paidAt ?? nowISO : undefined,
+    collectedByEmployeeId:
+      updates.collectedByEmployeeId !== undefined
+        ? updates.collectedByEmployeeId
+        : bill.collectedByEmployeeId,
+    updatedAt: nowISO,
+  };
+}
+
+/**
+ * Explicitly generate Monthly Bills (Month 1, Month 2, etc.) in `PENDING` state.
+ * - `paperTotal = sum(dailyRate * billedDays)` (equals `paperCost * actualDaysInMonth` across 28/29/30/31 days when unskipped)
+ * - `serviceCharge` starts at existing bill's `serviceChargePaise` (or 0) and is editable later
+ * - Carries forward unpaid balance from prior PENDING bill into `previousUnpaidCarryOverPaise` and marks the prior bill `ROLLED_OVER`.
+ */
+export function buildOrRolloverMonthlyBills(params: {
+  monthISO: string;
+  customerIds?: string[];
+  defaultServiceChargePaise?: Paise;
+  db: LedgerDatabase;
+  nowISO?: string;
+}): {
+  monthlyBills: MonthlyBillRecord[];
+  createdCount: number;
+  rolledOverCount: number;
+} {
+  const { monthISO, customerIds, defaultServiceChargePaise = 0, db, nowISO = new Date().toISOString() } =
+    params;
+  const daysInMonth = getDaysInMonth(monthISO);
+  const existingBills = [...(db.monthlyBills ?? [])];
+  const targetIdSet = customerIds ? new Set(customerIds) : null;
+
+  const billableCustomers = db.parties.filter(
+    (p) =>
+      p.active &&
+      !p.deletedAt &&
+      (!p.isHome || db.settings.billIndividualHouseCustomers) &&
+      (!targetIdSet || targetIdSet.has(p.id))
+  );
+
+  const byId = new Map(existingBills.map((b) => [b.id, b]));
+  let createdCount = 0;
+  let rolledOverCount = 0;
+
+  for (const customer of billableCustomers) {
+    const existingForMonth = existingBills.find(
+      (b) => b.customerId === customer.id && b.monthISO === monthISO && !b.deletedAt
+    );
+
+    // Do not silently overwrite an already-paid or rolled-over bill
+    if (existingForMonth && existingForMonth.status !== 'PENDING') {
+      continue;
+    }
+
+    const computed = computeMonthlyCustomerBill(customer, monthISO, db);
+    const items: MonthlyBillLineItem[] = computed.lines.map((l) => ({
+      publicationId: l.publication.id,
+      publicationName: l.publication.nameEn?.trim() || l.publication.nameTa?.trim() || l.publication.id,
+      dailyQty: l.dailyQty,
+      daysInMonth,
+      billedDays: l.billedDays,
+      unitRatePaise: l.ratePaise,
+      lineTotalPaise: l.netPaise,
+    }));
+
+    const paperCostPaise = Object.entries(customer.defaultQty ?? {}).reduce((sum, [pubId, qty]) => {
+      if ((qty ?? 0) <= 0) return sum;
+      const { rule } = resolveRateRule(pubId, `${monthISO}-01`, db.rateRules);
+      return sum + lineTotalPaise(qty, rule?.ratePaise ?? 0);
+    }, 0);
+    const paperTotalPaise = Math.max(0, computed.netBillPaise);
+
+    // Find latest prior persisted bill strictly before monthISO
+    const priorBills = [...byId.values()]
+      .filter((b) => b.customerId === customer.id && b.monthISO < monthISO && !b.deletedAt)
+      .sort((a, b) => b.monthISO.localeCompare(a.monthISO));
+    const latestPrior = priorBills[0];
+
+    let previousUnpaidCarryOverPaise = 0;
+    let rolledOverFromBillId: string | undefined;
+    let rolledOverFromMonth: string | undefined;
+
+    if (latestPrior) {
+      if (latestPrior.status === 'PENDING' && latestPrior.balanceDuePaise > 0) {
+        previousUnpaidCarryOverPaise = latestPrior.balanceDuePaise;
+        rolledOverFromBillId = latestPrior.id;
+        rolledOverFromMonth = latestPrior.monthISO;
+        byId.set(latestPrior.id, {
+          ...latestPrior,
+          status: 'ROLLED_OVER',
+          updatedAt: nowISO,
+        });
+        rolledOverCount += 1;
+      } else if (latestPrior.status === 'ROLLED_OVER') {
+        previousUnpaidCarryOverPaise = latestPrior.balanceDuePaise;
+        rolledOverFromBillId = latestPrior.id;
+        rolledOverFromMonth = latestPrior.monthISO;
+      }
+    } else {
+      previousUnpaidCarryOverPaise = computed.previousBalancePaise;
+    }
+
+    const serviceChargePaise = existingForMonth
+      ? existingForMonth.serviceChargePaise
+      : Math.max(0, Math.trunc(defaultServiceChargePaise));
+    const currentMonthChargePaise = paperTotalPaise + serviceChargePaise;
+    const totalAmountDuePaise = currentMonthChargePaise + previousUnpaidCarryOverPaise;
+    const paidAmountPaise = existingForMonth
+      ? existingForMonth.paidAmountPaise
+      : computed.paidPaise;
+    const balanceDuePaise = totalAmountDuePaise - paidAmountPaise;
+    const emp = resolveAssignedEmployee(customer, db.employees ?? []);
+
+    const billId = existingForMonth?.id ?? `mbill-${monthISO}-${customer.id}`;
+    const nextRecord: MonthlyBillRecord = {
+      id: billId,
+      monthISO,
+      customerId: customer.id,
+      customerName: customer.nameEn?.trim() || customer.nameTa?.trim() || customer.id,
+      location: customer.area || '',
+      billingType: customer.billingType ?? 'monthly',
+      assignedEmployeeId: emp?.id,
+      assignedEmployeeName: emp?.name,
+      daysInMonth,
+      items,
+      paperCostPaise,
+      paperTotalPaise,
+      serviceChargePaise,
+      currentMonthChargePaise,
+      previousUnpaidCarryOverPaise,
+      rolledOverFromBillId,
+      rolledOverFromMonth,
+      totalAmountDuePaise,
+      paidAmountPaise,
+      balanceDuePaise,
+      status: 'PENDING',
+      generatedAt: existingForMonth?.generatedAt ?? nowISO,
+      updatedAt: nowISO,
+    };
+
+    if (!existingForMonth) createdCount += 1;
+    byId.set(billId, nextRecord);
+  }
+
+  return {
+    monthlyBills: [...byId.values()].sort(
+      (a, b) => b.monthISO.localeCompare(a.monthISO) || a.customerName.localeCompare(b.customerName)
+    ),
+    createdCount,
+    rolledOverCount,
+  };
+}
+
+export interface StandaloneReturnRow {
+  entry: ReturnLogEntry;
+  sourceName: string;
+  publicationName: string;
+}
+
+/** Resolve standalone ReturnLogEntry rows with readable Employee/Party and Newspaper labels. */
+export function buildStandaloneReturnRows(
+  date: string | null,
+  sourceFilter: ReturnSourceType | 'all',
+  db: LedgerDatabase
+): StandaloneReturnRow[] {
+  const empMap = new Map((db.employees ?? []).map((e) => [e.id, e]));
+  const partyMap = new Map((db.commissionParties ?? []).map((p) => [p.id, p]));
+  const pubMap = new Map(db.publications.map((p) => [p.id, p]));
+
+  return (db.returnLogs ?? [])
+    .filter((r) => {
+      if (r.deletedAt) return false;
+      if (date && r.date !== date) return false;
+      if (sourceFilter !== 'all' && r.sourceType !== sourceFilter) return false;
+      return true;
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt))
+    .map((entry) => {
+      const sourceName =
+        entry.sourceType === 'party'
+          ? partyMap.get(entry.sourceId)?.name ?? entry.sourceId
+          : empMap.get(entry.sourceId)?.name ?? entry.sourceId;
+      const pub = pubMap.get(entry.publicationId);
+      const publicationName = pub ? pub.nameEn?.trim() || pub.nameTa?.trim() || pub.id : entry.publicationId;
+      return { entry, sourceName, publicationName };
+    });
+}
+

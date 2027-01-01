@@ -140,6 +140,23 @@ const SUPPLIER_HEADERS = new Set([
 ]);
 const PHONE_HEADERS = new Set(['phone', 'mobile', 'contact', 'phone number']);
 const QTY_HEADERS = new Set(['qty', 'quantity', 'copies', 'count']);
+const BILLING_TYPE_HEADERS = new Set([
+  'billing type',
+  'billing',
+  'billing frequency',
+  'frequency',
+  'plan',
+  'cycle',
+]);
+
+function normalizeBillingTypeCell(raw: string): 'monthly' | 'weekly' | 'daily' | null {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return 'monthly';
+  if (cleaned === 'monthly' || cleaned === 'month') return 'monthly';
+  if (cleaned === 'weekly' || cleaned === 'week') return 'weekly';
+  if (cleaned === 'daily' || cleaned === 'day') return 'daily';
+  return null;
+}
 
 function matchColumnIndex(headers: string[], aliases: Set<string>): number {
   return headers.findIndex((h) => aliases.has(h));
@@ -228,6 +245,7 @@ export function parseCustomerWorkbook(
   const supplierCol = matchColumnIndex(headers, SUPPLIER_HEADERS);
   const phoneCol = matchColumnIndex(headers, PHONE_HEADERS);
   const qtyCol = matchColumnIndex(headers, QTY_HEADERS);
+  const billingCol = matchColumnIndex(headers, BILLING_TYPE_HEADERS);
 
   const headerErrors: string[] = [];
   if (nameCol < 0) headerErrors.push('Missing required column: "Name" (or "Customer Name").');
@@ -248,6 +266,7 @@ export function parseCustomerWorkbook(
     name: string;
     location: string;
     phone: string;
+    billingType: 'monthly' | 'weekly' | 'daily';
     supplierId: string | undefined;
     supplierName: string;
     rowNumbers: number[];
@@ -269,9 +288,10 @@ export function parseCustomerWorkbook(
     const rawSupplier = supplierCol >= 0 ? String(row[supplierCol] ?? '').trim() : '';
     const rawPhone = phoneCol >= 0 ? String(row[phoneCol] ?? '').trim() : '';
     const rawQty = qtyCol >= 0 ? String(row[qtyCol] ?? '').trim() : '';
+    const rawBilling = billingCol >= 0 ? String(row[billingCol] ?? '').trim() : '';
 
     // Skip completely empty trailing rows
-    if (!rawName && !rawPaper && !rawLocation && !rawSupplier && !rawPhone) {
+    if (!rawName && !rawPaper && !rawLocation && !rawSupplier && !rawPhone && !rawBilling) {
       continue;
     }
     totalDataRows += 1;
@@ -336,6 +356,20 @@ export function parseCustomerWorkbook(
       }
     }
 
+    let parsedBilling: 'monthly' | 'weekly' | 'daily' = 'monthly';
+    if (rawBilling !== '') {
+      const b = normalizeBillingTypeCell(rawBilling);
+      if (!b) {
+        errors.push({
+          rowNumber,
+          name: rawName,
+          reason: `Invalid Billing Type "${rawBilling}". Use Monthly, Weekly, or Daily.`,
+        });
+        continue;
+      }
+      parsedBilling = b;
+    }
+
     const groupKey = customerNaturalKey(rawName, rawLocation);
     let group = groups.get(groupKey);
     if (!group) {
@@ -343,6 +377,7 @@ export function parseCustomerWorkbook(
         name: rawName,
         location: rawLocation,
         phone: rawPhone,
+        billingType: parsedBilling,
         supplierId: matchedEmp?.id,
         supplierName: matchedEmp?.name ?? '',
         rowNumbers: [],
@@ -400,6 +435,7 @@ export function parseCustomerWorkbook(
       phone: group.phone,
       area: group.location,
       assignedEmployeeId: group.supplierId,
+      billingType: group.billingType,
       isHome: false,
       isIndividualHouse: true,
       commissionBps: 0,
@@ -436,10 +472,10 @@ export function buildCustomerTemplateRows(db: LedgerDatabase): Array<Array<strin
   const sup1 = db.employees.find((e) => e.active)?.name ?? 'Ravi';
 
   return [
-    ['Name', 'Paper', 'Location', 'Supplier', 'Phone'],
-    ['Karthik Kumar', `${pub1}, ${pub2}`, 'North Street', sup1, '9876543210'],
-    ['Lakshmi Stores', pub1, 'Main Bazaar', sup1, '9876501234'],
-    ['Lakshmi Stores', pub2, 'Main Bazaar', sup1, '9876501234'],
+    ['Name', 'Paper', 'Location', 'Supplier', 'Phone', 'Billing Type'],
+    ['Karthik Kumar', `${pub1}, ${pub2}`, 'North Street', sup1, '9876543210', 'Monthly'],
+    ['Lakshmi Stores', pub1, 'Main Bazaar', sup1, '9876501234', 'Weekly'],
+    ['Lakshmi Stores', pub2, 'Main Bazaar', sup1, '9876501234', 'Weekly'],
   ];
 }
 
@@ -447,7 +483,7 @@ export function buildCustomerTemplateRows(db: LedgerDatabase): Array<Array<strin
 export function createCustomerWorkbookBuffer(rows: Array<Array<string | number>>): Uint8Array {
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  ws['!cols'] = [{ wch: 24 }, { wch: 26 }, { wch: 20 }, { wch: 18 }, { wch: 15 }];
+  ws['!cols'] = [{ wch: 24 }, { wch: 26 }, { wch: 20 }, { wch: 18 }, { wch: 15 }, { wch: 14 }];
   XLSX.utils.book_append_sheet(wb, ws, 'Customers');
   return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
 }

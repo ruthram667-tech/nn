@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Pencil, RefreshCw, Trash2 } from 'lucide-react';
 import {
   computeCashBookOpeningForDate,
   computeCashBookSummary,
@@ -8,7 +8,7 @@ import {
   getMonthEndISO,
 } from '../domain/calculations';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
-import type { CashBookEntry, CashBookHead } from '../domain/types';
+import type { CashBookEntry } from '../domain/types';
 import { STRINGS, headLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui';
@@ -20,66 +20,75 @@ export const CashBookScreen: React.FC = () => {
     addCashEntry,
     updateCashEntry,
     deleteCashEntry,
-    upsertCashHead,
-    deleteCashHead,
     updateSettings,
     notify,
   } = useApp();
 
-  const [fromDate, setFromDate] = useState(selectedDate.slice(0, 7) + '-01');
-  const [toDate, setToDate] = useState(() => getMonthEndISO(selectedDate));
-  const [filterHeadId, setFilterHeadId] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<'day' | 'month'>('day');
+  const [fromDate, setFromDate] = useState(selectedDate);
+  const [toDate, setToDate] = useState(selectedDate);
+  const [headFilter, setHeadFilter] = useState('');
+
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [entryDate, setEntryDate] = useState<string>(selectedDate);
   const [type, setType] = useState<'income' | 'expense'>('expense');
-  const [headId, setHeadId] = useState<string>(db.cashHeads[1]?.id ?? db.cashHeads[0]?.id ?? '');
+  // Section 7: Free-text editable <input type="text" /> for Head (no fixed dropdowns / presets)
+  const [headText, setHeadText] = useState('');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
-
-  const [showManageHeads, setShowManageHeads] = useState(false);
-  const [editingHeadId, setEditingHeadId] = useState<string | null>(null);
-  const [newHeadName, setNewHeadName] = useState('');
-  const [newHeadCategory, setNewHeadCategory] = useState<CashBookHead['category']>('other');
+  const [showBaseOpeningEdit, setShowBaseOpeningEdit] = useState(false);
 
   const headById = useMemo(
     () => new Map(db.cashHeads.map((h) => [h.id, h])),
     [db.cashHeads]
   );
 
-  const effectiveHeadId = headById.has(headId)
-    ? headId
-    : (db.cashHeads[1]?.id ?? db.cashHeads[0]?.id ?? '');
+  const resolveHeadLabel = (entry: CashBookEntry): string => {
+    if (entry.headName?.trim()) return entry.headName.trim();
+    const legacy = entry.headId ? headById.get(entry.headId) : undefined;
+    if (legacy) return headLabel(legacy);
+    return entry.headId || 'General';
+  };
 
-  // Keep entryDate and month window synced when the top Date Picker changes month/day
+  // Sync window with top Date Picker cleanly
   useEffect(() => {
     if (!editingEntryId) {
       setEntryDate(selectedDate);
     }
-    const monthStart = selectedDate.slice(0, 7) + '-01';
-    if (fromDate.slice(0, 7) !== selectedDate.slice(0, 7)) {
-      setFromDate(monthStart);
+    if (viewMode === 'day') {
+      setFromDate(selectedDate);
+      setToDate(selectedDate);
+    } else {
+      setFromDate(`${selectedDate.slice(0, 7)}-01`);
       setToDate(getMonthEndISO(selectedDate));
     }
+  }, [editingEntryId, selectedDate, viewMode]);
+
+  const activeFromDate = viewMode === 'day' ? selectedDate : fromDate;
+  const activeToDate = viewMode === 'day' ? selectedDate : toDate;
+
+  const filteredEntries = useMemo(() => {
+    const q = headFilter.trim().toLowerCase();
+    return db.cashEntries
+      .filter((e) => !e.deletedAt && e.date >= activeFromDate && e.date <= activeToDate)
+      .filter((e) => {
+        if (!q) return true;
+        const h = resolveHeadLabel(e).toLowerCase();
+        return h.includes(q) || e.description.toLowerCase().includes(q);
+      })
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedDate]);
+  }, [activeFromDate, activeToDate, db.cashEntries, db.cashHeads, headFilter]);
 
-  const filteredEntries = useMemo(
-    () =>
-      db.cashEntries
-        .filter((e) => e.date >= fromDate && e.date <= toDate)
-        .filter((e) => filterHeadId === 'all' || e.headId === filterHeadId)
-        .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
-    [db.cashEntries, fromDate, toDate, filterHeadId]
-  );
-
+  // Continuous automatic daily Opening Balance (Day 1 Closing -> Day 2 Opening)
   const periodOpeningPaise = useMemo(
     () =>
       computeCashBookOpeningForDate(
-        fromDate,
+        activeFromDate,
         db.settings.cashBookOpeningBalancePaise,
         db.cashEntries
       ),
-    [fromDate, db.settings.cashBookOpeningBalancePaise, db.cashEntries]
+    [activeFromDate, db.settings.cashBookOpeningBalancePaise, db.cashEntries]
   );
 
   const summary = useMemo(
@@ -89,13 +98,14 @@ export const CashBookScreen: React.FC = () => {
 
   const handleSubmitEntry = (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanHead = headText.trim();
     const paise = rupeesToPaise(amount);
-    if (paise <= 0 || !effectiveHeadId) {
-      notify('Select a head and enter a valid amount.', 'warning');
+    if (!cleanHead || paise <= 0) {
+      notify('Type a Head name and enter a valid amount.', 'warning');
       return;
     }
-    const head = headById.get(effectiveHeadId);
-    const desc = description.trim() || (head ? headLabel(head) : '');
+    const desc = description.trim() || cleanHead;
+
     if (editingEntryId) {
       const existing = db.cashEntries.find((c) => c.id === editingEntryId);
       if (
@@ -104,27 +114,33 @@ export const CashBookScreen: React.FC = () => {
           ...existing,
           date: entryDate || selectedDate,
           type,
-          headId: effectiveHeadId,
+          headId: existing.headId || '',
+          headName: cleanHead,
           description: desc,
           amountPaise: paise,
         })
       ) {
         setEditingEntryId(null);
+        setHeadText('');
         setAmount('');
         setDescription('');
         notify('Cash entry updated', 'success');
       }
       return;
     }
+
     if (
       addCashEntry({
         date: entryDate || selectedDate,
         type,
-        headId: effectiveHeadId,
+        headId: '',
+        headName: cleanHead,
+        source: 'manual',
         description: desc,
         amountPaise: paise,
       })
     ) {
+      setHeadText('');
       setAmount('');
       setDescription('');
       notify('Cash entry added', 'success');
@@ -132,46 +148,52 @@ export const CashBookScreen: React.FC = () => {
   };
 
   const loadEntryForEdit = (entry: CashBookEntry) => {
+    if (entry.source === 'purchase_sales') {
+      notify('Purchase synced income updates automatically from Purchase screen.', 'info');
+      return;
+    }
     setEditingEntryId(entry.id);
     setEntryDate(entry.date);
     setType(entry.type);
-    setHeadId(entry.headId);
+    setHeadText(resolveHeadLabel(entry));
     setAmount(paiseToRupeesInput(entry.amountPaise));
     setDescription(entry.description);
   };
 
-  const handleSaveHead = (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newHeadName.trim();
-    if (!name) return;
-    const id = editingHeadId ?? `head-${Date.now()}`;
-    upsertCashHead({
-      id,
-      nameTa: name,
-      nameEn: name,
-      category: newHeadCategory,
-      defaultType: type,
-      active: true,
-    });
-    setHeadId(id);
-    setEditingHeadId(null);
-    setNewHeadName('');
-    notify(editingHeadId ? 'Head updated' : 'Head added', 'success');
-  };
-
   const cashBookExtras = useMemo(() => {
-    const res = computeExtrasSummary(fromDate, toDate, db);
+    const res = computeExtrasSummary(activeFromDate, activeToDate, db);
     return res.items.filter((i) => i.extra.target === 'cashbook');
-  }, [db, fromDate, toDate]);
+  }, [db, activeFromDate, activeToDate]);
 
   return (
     <div>
-      <PageHeader title={STRINGS.cashbook.title} subtitle={STRINGS.cashbook.subtitle} />
+      <PageHeader
+        title={`${STRINGS.cashbook.title} — ${formatDateIN(selectedDate)}`}
+        subtitle="Auto-carries previous day closing balance into opening balance • Free-text Heads • Auto-syncs Purchase sales to Income."
+        actions={
+          <div className="flex gap-1.5">
+            <Button
+              size="sm"
+              variant={viewMode === 'day' ? 'primary' : 'secondary'}
+              onClick={() => setViewMode('day')}
+            >
+              Day View
+            </Button>
+            <Button
+              size="sm"
+              variant={viewMode === 'month' ? 'primary' : 'secondary'}
+              onClick={() => setViewMode('month')}
+            >
+              Month Range
+            </Button>
+          </div>
+        }
+      />
 
       {cashBookExtras.length > 0 && (
         <Card className="mb-4 p-3.5">
           <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-muted)]">
-            Scheduled Extras for {formatDateIN(fromDate)} – {formatDateIN(toDate)}
+            Scheduled Extras ({formatDateIN(activeFromDate)} – {formatDateIN(activeToDate)})
           </div>
           <div className="flex flex-wrap gap-2">
             {cashBookExtras.map(({ extra, occurrences, totalPaise }) => (
@@ -191,32 +213,48 @@ export const CashBookScreen: React.FC = () => {
         </Card>
       )}
 
+      {/* 4 Summary Cards with Automatic Continuous Daily Opening Balance */}
       <div className="mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Card className="p-5">
-          <div className="text-sm font-semibold text-[var(--ink-secondary)]">
-            {STRINGS.cashbook.openingCash} (Base ₹)
-          </div>
-          <input
-            type="number"
-            step="0.01"
-            value={
-              db.settings.cashBookOpeningBalancePaise === 0
-                ? ''
-                : paiseToRupeesInput(db.settings.cashBookOpeningBalancePaise)
-            }
-            placeholder="0"
-            onChange={(e) =>
-              updateSettings(
-                { cashBookOpeningBalancePaise: rupeesToPaise(e.target.value) },
-                'Updated cash book opening balance'
-              )
-            }
-            className="tabular-nums mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] px-3 py-1.5 text-right text-2xl font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-          />
-          {periodOpeningPaise !== db.settings.cashBookOpeningBalancePaise && (
-            <div className="mt-2 text-right text-xs font-medium text-[var(--ink-muted)]">
-              On {formatDateIN(fromDate)}: {formatINR(periodOpeningPaise)} (incl. earlier entries)
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-sm font-semibold text-[var(--ink-secondary)]">
+              Opening Balance
             </div>
+            <button
+              type="button"
+              onClick={() => setShowBaseOpeningEdit((v) => !v)}
+              className="cursor-pointer text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+            >
+              {showBaseOpeningEdit ? 'Hide Base' : 'Initial Float'}
+            </button>
+          </div>
+          <div className="tabular-nums mt-2 text-2xl font-bold text-[var(--ink-primary)]">
+            {formatINR(summary.openingBalancePaise)}
+          </div>
+          <div className="mt-1 text-xs text-[var(--ink-muted)]">
+            Auto-carried before {formatDateIN(activeFromDate)}
+          </div>
+          {showBaseOpeningEdit && (
+            <label className="mt-3 block border-t border-[var(--border-ledger)] pt-2 text-xs text-[var(--ink-secondary)]">
+              Base Starting Cash (₹)
+              <input
+                type="number"
+                step="0.01"
+                value={
+                  db.settings.cashBookOpeningBalancePaise === 0
+                    ? ''
+                    : paiseToRupeesInput(db.settings.cashBookOpeningBalancePaise)
+                }
+                placeholder="0"
+                onChange={(e) =>
+                  updateSettings(
+                    { cashBookOpeningBalancePaise: rupeesToPaise(e.target.value) },
+                    'Updated cash book opening balance'
+                  )
+                }
+                className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-app)] px-2.5 py-1 text-right text-sm font-bold text-[var(--ink-primary)]"
+              />
+            </label>
           )}
         </Card>
         <StatCard
@@ -234,100 +272,34 @@ export const CashBookScreen: React.FC = () => {
         <StatCard
           label={STRINGS.cashbook.closingCash}
           value={formatINR(summary.closingBalancePaise)}
+          hint="Auto-carries into next day Opening"
           tone="primary"
         />
       </div>
 
-      {/* Add / Edit Entry */}
+      {/* Add / Edit Entry with Manual Text Head Input */}
       <Card className="mb-5 p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="text-base font-bold text-[var(--ink-primary)]">
             {editingEntryId
               ? 'Edit Cash Entry'
-              : `${STRINGS.cashbook.addEntry} (${formatDateIN(selectedDate)})`}
+              : `${STRINGS.cashbook.addEntry} (${formatDateIN(entryDate || selectedDate)})`}
           </div>
-          <div className="flex gap-2">
-            {editingEntryId && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setEditingEntryId(null);
-                  setAmount('');
-                  setDescription('');
-                }}
-              >
-                {STRINGS.cancel}
-              </Button>
-            )}
-            <Button size="sm" variant="secondary" onClick={() => setShowManageHeads((v) => !v)}>
-              <Plus className="h-4 w-4" />
-              {STRINGS.cashbook.manageHeads}
+          {editingEntryId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditingEntryId(null);
+                setHeadText('');
+                setAmount('');
+                setDescription('');
+              }}
+            >
+              {STRINGS.cancel}
             </Button>
-          </div>
+          )}
         </div>
-
-        {showManageHeads && (
-          <div className="mb-4 space-y-3 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3">
-            <form onSubmit={handleSaveHead} className="grid gap-2 sm:grid-cols-12">
-              <input
-                type="text"
-                placeholder="Head name"
-                value={newHeadName}
-                onChange={(e) => setNewHeadName(e.target.value)}
-                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-base sm:col-span-6"
-              />
-              <select
-                value={newHeadCategory}
-                onChange={(e) => setNewHeadCategory(e.target.value as CashBookHead['category'])}
-                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-sm sm:col-span-4"
-              >
-                <option value="bank">Bank</option>
-                <option value="hand_loan">Hand Loan</option>
-                <option value="person">Person</option>
-                <option value="place">Place / Route</option>
-                <option value="collection">Collection</option>
-                <option value="expense">Expense</option>
-                <option value="other">Other</option>
-              </select>
-              <Button type="submit" size="sm" variant="primary" className="sm:col-span-2">
-                {editingHeadId ? STRINGS.save : STRINGS.add}
-              </Button>
-            </form>
-            <div className="flex flex-wrap gap-2">
-              {db.cashHeads.map((h) => (
-                <div
-                  key={h.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-elevated)] px-3 py-1 text-sm"
-                >
-                  <span className="font-semibold">{headLabel(h)}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingHeadId(h.id);
-                      setNewHeadName(headLabel(h));
-                      setNewHeadCategory(h.category);
-                    }}
-                    className="cursor-pointer text-[var(--accent-primary)]"
-                    aria-label="Edit head"
-                  >
-                    <Pencil className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm(`Delete head "${headLabel(h)}"?`)) deleteCashHead(h.id);
-                    }}
-                    className="cursor-pointer text-[var(--accent-due)]"
-                    aria-label="Delete head"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
 
         <form onSubmit={handleSubmitEntry} className="grid gap-3 sm:grid-cols-12">
           <div className="sm:col-span-2">
@@ -345,25 +317,16 @@ export const CashBookScreen: React.FC = () => {
           </div>
           <div className="sm:col-span-3">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-              {STRINGS.cashbook.head}
+              {STRINGS.cashbook.head} *
             </label>
-            <select
-              value={effectiveHeadId}
-              onChange={(e) => {
-                setHeadId(e.target.value);
-                const h = headById.get(e.target.value);
-                if (h) setType(h.defaultType);
-              }}
-              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-base"
-            >
-              {db.cashHeads
-                .filter((h) => h.active)
-                .map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {headLabel(h)}
-                  </option>
-                ))}
-            </select>
+            <input
+              type="text"
+              required
+              value={headText}
+              onChange={(e) => setHeadText(e.target.value)}
+              placeholder="Type custom Head (e.g., Fuel, Bank, Tea)..."
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base text-[var(--ink-primary)]"
+            />
           </div>
           <div className="sm:col-span-3">
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
@@ -402,42 +365,41 @@ export const CashBookScreen: React.FC = () => {
       {/* Filters & Entries Table */}
       <Card className="overflow-hidden">
         <div className="flex flex-wrap items-center gap-3 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3 text-sm font-semibold">
-          <label className="flex items-center gap-1.5">
-            {STRINGS.cashbook.fromDate}:
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-            />
-          </label>
-          <label className="flex items-center gap-1.5">
-            {STRINGS.cashbook.toDate}:
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
-              className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
-            />
-          </label>
-          <select
-            value={filterHeadId}
-            onChange={(e) => setFilterHeadId(e.target.value)}
-            className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1 text-sm"
-          >
-            <option value="all">{STRINGS.cashbook.allHeads}</option>
-            {db.cashHeads.map((h) => (
-              <option key={h.id} value={h.id}>
-                {headLabel(h)}
-              </option>
-            ))}
-          </select>
+          {viewMode === 'month' && (
+            <>
+              <label className="flex items-center gap-1.5">
+                {STRINGS.cashbook.fromDate}:
+                <input
+                  type="date"
+                  value={fromDate}
+                  onChange={(e) => setFromDate(e.target.value)}
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                {STRINGS.cashbook.toDate}:
+                <input
+                  type="date"
+                  value={toDate}
+                  onChange={(e) => setToDate(e.target.value)}
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-sm"
+                />
+              </label>
+            </>
+          )}
+          <input
+            type="text"
+            value={headFilter}
+            onChange={(e) => setHeadFilter(e.target.value)}
+            placeholder="Filter by Head or Description..."
+            className="min-w-[220px] flex-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-normal"
+          />
         </div>
 
         {filteredEntries.length === 0 ? (
           <EmptyState
-            title="No cash book entries in this range"
-            description="Record an income or expense entry using the form above."
+            title="No cash book entries for this date"
+            description="Type any custom Head name above to record Income or Expense, or record Direct Sales on the Purchase screen."
           />
         ) : (
           <div className="max-h-[60vh] overflow-auto">
@@ -454,16 +416,24 @@ export const CashBookScreen: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
                 {filteredEntries.map((entry) => {
-                  const head = headById.get(entry.headId);
+                  const isPurchaseSync = entry.source === 'purchase_sales';
                   return (
                     <tr key={entry.id} className="hover:bg-[var(--bg-app)]">
                       <td className="tabular-nums px-4 py-2.5 whitespace-nowrap">
                         {formatDateIN(entry.date)}
                       </td>
                       <td className="px-3 py-2.5">
-                        <Badge tone={entry.type === 'income' ? 'in' : 'due'}>
-                          {head ? headLabel(head) : entry.headId}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge tone={entry.type === 'income' ? 'in' : 'due'}>
+                            {resolveHeadLabel(entry)}
+                          </Badge>
+                          {isPurchaseSync && (
+                            <span className="inline-flex items-center gap-1 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                              <RefreshCw className="h-3 w-3 text-[var(--accent-primary)]" />
+                              Auto-synced
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-3 py-2.5">{entry.description}</td>
                       <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-in)]">
@@ -473,26 +443,34 @@ export const CashBookScreen: React.FC = () => {
                         {entry.type === 'expense' ? formatINR(entry.amountPaise) : '—'}
                       </td>
                       <td className="px-2 py-2.5 text-center whitespace-nowrap">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => loadEntryForEdit(entry)}
-                          aria-label="Edit entry"
-                        >
-                          <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            if (window.confirm(`Delete "${entry.description}" (${formatINR(entry.amountPaise)})?`)) {
-                              deleteCashEntry(entry.id);
-                            }
-                          }}
-                          aria-label="Delete entry"
-                        >
-                          <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
-                        </Button>
+                        {!isPurchaseSync && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => loadEntryForEdit(entry)}
+                              aria-label="Edit entry"
+                            >
+                              <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `Delete "${entry.description}" (${formatINR(entry.amountPaise)})?`
+                                  )
+                                ) {
+                                  deleteCashEntry(entry.id);
+                                }
+                              }}
+                              aria-label="Delete entry"
+                            >
+                              <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
+                            </Button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );

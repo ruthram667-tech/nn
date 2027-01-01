@@ -166,6 +166,28 @@ const BackupUsersArt: React.FC = () => (
   </svg>
 );
 
+const PartiesArt: React.FC = () => (
+  <svg viewBox="0 0 96 68" className="h-16 w-24" fill="none" aria-hidden="true">
+    <rect x="18" y="16" width="44" height="38" rx="4" fill="#FFFFFF" stroke="#1F2937" strokeWidth="1.6" />
+    <path d="M16 18l4-8h40l4 8" fill="#E6F5E8" stroke="#43A047" strokeWidth="1.6" strokeLinejoin="round" />
+    <rect x="25" y="27" width="14" height="10" rx="2" fill="#E6F5E8" stroke="#43A047" strokeWidth="1.2" />
+    <rect x="43" y="27" width="12" height="18" rx="2" fill="#F0F2F5" stroke="#1F2937" strokeWidth="1.3" />
+    <circle cx="71" cy="43" r="10.5" fill="#43A047" />
+    <text x="71" y="47" textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="700">%</text>
+  </svg>
+);
+
+const ReturnsArt: React.FC = () => (
+  <svg viewBox="0 0 96 68" className="h-16 w-24" fill="none" aria-hidden="true">
+    <rect x="20" y="14" width="48" height="38" rx="4" fill="#FFFFFF" stroke="#1F2937" strokeWidth="1.6" />
+    <rect x="27" y="22" width="22" height="4" rx="1.5" fill="#D1D5DB" />
+    <rect x="27" y="30" width="28" height="3" rx="1.5" fill="#E5E7EB" />
+    <rect x="27" y="37" width="20" height="3" rx="1.5" fill="#E5E7EB" />
+    <circle cx="67" cy="42" r="11" fill="#FDECEC" stroke="#E53935" strokeWidth="1.6" />
+    <path d="M71 42h-8m3.5-3.5L63 42l3.5 3.5" stroke="#E53935" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
 export const HUB_MODULES: HubModule[] = [
   {
     id: 'dashboard',
@@ -182,13 +204,13 @@ export const HUB_MODULES: HubModule[] = [
   {
     id: 'supply',
     label: 'Supply Sheet',
-    description: 'Click here to record daily party supply & returns',
+    description: 'Click here to record employee supply, returns & sales',
     icon: SupplySheetArt,
   },
   {
     id: 'employees',
     label: 'Employees',
-    description: 'Click here to manage staff, attendance & advances',
+    description: 'Click here to manage staff, customer views & payroll',
     ownerOnly: true,
     icon: EmployeesArt,
   },
@@ -199,9 +221,21 @@ export const HUB_MODULES: HubModule[] = [
     icon: CustomersArt,
   },
   {
+    id: 'parties',
+    label: 'Parties',
+    description: 'Click here for bulk commission parties & settlements',
+    icon: PartiesArt,
+  },
+  {
+    id: 'returns',
+    label: 'Returns',
+    description: 'Click here to track daily Employee & Party returns',
+    icon: ReturnsArt,
+  },
+  {
     id: 'bills',
     label: 'Supply Bill',
-    description: 'Click here to generate daily supply bills & payments',
+    description: 'Click here to generate monthly bills & record payments',
     icon: SupplyBillArt,
   },
   {

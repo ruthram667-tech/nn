@@ -35,6 +35,8 @@ import { PartyBillsScreen } from './screens/PartyBillsScreen';
 import { CashBookScreen } from './screens/CashBookScreen';
 import { EmployeesScreen } from './screens/EmployeesScreen';
 import { CustomersScreen } from './screens/CustomersScreen';
+import { PartiesScreen } from './screens/PartiesScreen';
+import { ReturnsScreen } from './screens/ReturnsScreen';
 import { ReportsScreen } from './screens/ReportsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
@@ -175,6 +177,10 @@ const AppShell: React.FC = () => {
         return <EmployeesScreen />;
       case 'customers':
         return <CustomersScreen />;
+      case 'parties':
+        return <PartiesScreen />;
+      case 'returns':
+        return <ReturnsScreen />;
       case 'reports':
         return <ReportsScreen />;
       case 'setup':

@@ -1,157 +1,153 @@
 import React, { useMemo, useState } from 'react';
-import { IndianRupee, Pencil, Plus, Printer, Trash2, X } from 'lucide-react';
 import {
-  computeAllPartyBillsForDate,
-  computePartyBill,
+  CalendarX2,
+  CheckCircle2,
+  FilePlus2,
+  IndianRupee,
+  Printer,
+  Search,
+} from 'lucide-react';
+import {
+  computeMonthlyCustomerBill,
   formatDateIN,
-  resolveRateRule,
+  getDaysInMonth,
+  isDeliverySkipped,
+  resolveAssignedEmployee,
 } from '../domain/calculations';
 import {
-  bpsToPercentLabel,
   formatINR,
   formatQty,
-  lineTotalPaise,
   paiseToRupeesInput,
-  percentToBps,
   rupeesToPaise,
 } from '../domain/money';
-import type { PaymentEntry, PrinterMode } from '../domain/types';
+import type { PaymentMode, PrinterMode } from '../domain/types';
 import { STRINGS, partyLabel, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { printWithMode } from '../utils/export';
-import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui';
 
 export const PartyBillsScreen: React.FC = () => {
   const {
     db,
-    isOwner,
     selectedDate,
-    addPayment,
-    updatePayment,
-    deletePayment,
-    setSupplyQty,
-    setReturnQty,
-    upsertParty,
-    upsertRateRule,
-    createQuickSupplyBill,
+    generateAllMonthlyBills,
+    generateCustomerMonthlyBill,
+    updateMonthlyBillServiceCharge,
+    markMonthlyBillPaid,
+    recordMonthlyBillPayment,
+    toggleCustomerDaySkip,
+    toggleCustomerPaperSkip,
     notify,
   } = useApp();
 
-  const pubs = useMemo(
-    () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
-    [db.publications]
-  );
+  const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'PENDING' | 'PAID' | 'ROLLED_OVER'>('all');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [previewMode, setPreviewMode] = useState<PrinterMode>(db.settings.printerMode);
 
-  const billableParties = useMemo(
+  // Payment input for selected customer bill
+  const [payAmount, setPayAmount] = useState('');
+  const [payMode, setPayMode] = useState<PaymentMode>('cash');
+  const [payNote, setPayNote] = useState('');
+
+  const daysInMonth = useMemo(() => getDaysInMonth(monthISO), [monthISO]);
+
+  // Strictly Customers (`Party` records only — Employees are NEVER included)
+  const customers = useMemo(
     () =>
       [...db.parties]
-        .filter((p) => p.active && (!p.isHome || db.settings.billIndividualHouseCustomers))
-        .sort((a, b) => a.sortOrder - b.sortOrder),
+        .filter((p) => !p.deletedAt && p.active && (!p.isHome || db.settings.billIndividualHouseCustomers))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.nameEn.localeCompare(b.nameEn)),
     [db.parties, db.settings.billIndividualHouseCustomers]
   );
 
-  const [selectedPartyId, setSelectedPartyId] = useState<string>(billableParties[0]?.id ?? '');
-  const [previewMode, setPreviewMode] = useState<PrinterMode>(db.settings.printerMode);
-  const [payAmount, setPayAmount] = useState('');
-  const [payMode, setPayMode] = useState<PaymentEntry['mode']>('cash');
-  const [payNote, setPayNote] = useState('');
-  const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
-  const [showAllPubLines, setShowAllPubLines] = useState(false);
+  const generatedBillsForMonth = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return (db.monthlyBills ?? [])
+      .filter((b) => !b.deletedAt && b.monthISO === monthISO)
+      .filter((b) => {
+        if (statusFilter !== 'all' && b.status !== statusFilter) return false;
+        if (q) {
+          return (
+            b.customerName.toLowerCase().includes(q) ||
+            b.location.toLowerCase().includes(q) ||
+            (b.assignedEmployeeName ?? '').toLowerCase().includes(q)
+          );
+        }
+        return true;
+      })
+      .sort((a, b) => a.customerName.localeCompare(b.customerName));
+  }, [db.monthlyBills, monthISO, search, statusFilter]);
 
-  // Quick "+ Add" Supply Bill modal state
-  const [showAddBill, setShowAddBill] = useState(false);
-  const [quickCustomerName, setQuickCustomerName] = useState('');
-  const [checkedPubs, setCheckedPubs] = useState<Record<string, boolean>>({});
-  const [quickQty, setQuickQty] = useState<Record<string, string>>({});
+  const monthSummary = useMemo(() => {
+    const allMonthBills = (db.monthlyBills ?? []).filter(
+      (b) => !b.deletedAt && b.monthISO === monthISO
+    );
+    return {
+      totalCount: allMonthBills.length,
+      pendingCount: allMonthBills.filter((b) => b.status === 'PENDING').length,
+      paidCount: allMonthBills.filter((b) => b.status === 'PAID').length,
+      rolledOverCount: allMonthBills.filter((b) => b.status === 'ROLLED_OVER').length,
+      totalCurrentChargePaise: allMonthBills.reduce((s, b) => s + b.currentMonthChargePaise, 0),
+      totalCarryOverPaise: allMonthBills.reduce((s, b) => s + b.previousUnpaidCarryOverPaise, 0),
+      totalCollectedPaise: allMonthBills.reduce((s, b) => s + b.paidAmountPaise, 0),
+      totalBalanceDuePaise: allMonthBills
+        .filter((b) => b.status !== 'ROLLED_OVER')
+        .reduce((s, b) => s + Math.max(0, b.balanceDuePaise), 0),
+    };
+  }, [db.monthlyBills, monthISO]);
 
-  const allBills = useMemo(() => computeAllPartyBillsForDate(selectedDate, db), [selectedDate, db]);
+  const activeCustomer =
+    customers.find((c) => c.id === selectedCustomerId) ?? customers[0] ?? null;
 
-  const activeParty =
-    billableParties.find((p) => p.id === selectedPartyId) ?? billableParties[0];
-
-  const bill = useMemo(
-    () => (activeParty ? computePartyBill(activeParty, selectedDate, db) : null),
-    [activeParty, selectedDate, db]
+  const activePersistedBill = useMemo(
+    () =>
+      activeCustomer
+        ? (db.monthlyBills ?? []).find(
+            (b) => b.monthISO === monthISO && b.customerId === activeCustomer.id && !b.deletedAt
+          ) ?? null
+        : null,
+    [activeCustomer, db.monthlyBills, monthISO]
   );
 
-  const quickBillEstimatePaise = useMemo(() => {
-    return pubs.reduce((sum, pub) => {
-      if (!checkedPubs[pub.id]) return sum;
-      const qty = parseInt(quickQty[pub.id] ?? '', 10) || 0;
-      const { rule } = resolveRateRule(pub.id, selectedDate, db.rateRules);
-      return sum + lineTotalPaise(qty, rule?.ratePaise ?? 0);
-    }, 0);
-  }, [pubs, checkedPubs, quickQty, selectedDate, db.rateRules]);
+  const activeComputedBill = useMemo(
+    () => (activeCustomer ? computeMonthlyCustomerBill(activeCustomer, monthISO, db) : null),
+    [activeCustomer, db, monthISO]
+  );
 
-  const handleCreateQuickBill = (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = quickCustomerName.trim();
-    if (!name) {
-      notify('Enter a customer name.', 'warning');
-      return;
-    }
-    const items = pubs
-      .filter((pub) => checkedPubs[pub.id])
-      .map((pub) => ({
-        publicationId: pub.id,
-        quantity: parseInt(quickQty[pub.id] ?? '', 10) || 0,
-      }))
-      .filter((i) => i.quantity > 0);
-
-    if (items.length === 0) {
-      notify('Tick at least one newspaper and enter quantity.', 'warning');
-      return;
-    }
-
-    const partyId = createQuickSupplyBill(selectedDate, name, items);
-    if (partyId) {
-      setSelectedPartyId(partyId);
-      setQuickCustomerName('');
-      setCheckedPubs({});
-      setQuickQty({});
-      setShowAddBill(false);
-      notify(`Bill generated for ${name}`, 'success');
-    }
+  const handleBulkGenerateBills = () => {
+    const { createdCount, rolledOverCount } = generateAllMonthlyBills(monthISO);
+    notify(
+      `Generated ${createdCount} new PENDING bill(s) for ${monthISO}` +
+        (rolledOverCount > 0 ? ` • ${rolledOverCount} previous unpaid bill(s) rolled over` : ''),
+      'success'
+    );
   };
 
-  const handleRecordPayment = (e: React.FormEvent) => {
+  const handlePartialPayment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeParty) return;
-    const paise = rupeesToPaise(payAmount);
-    if (paise <= 0) {
-      notify('Enter a valid amount.', 'warning');
+    if (!activePersistedBill) {
+      notify('Generate the monthly bill first before recording a bill settlement.', 'warning');
       return;
     }
-    if (editingPaymentId) {
-      const existing = db.payments.find((p) => p.id === editingPaymentId);
-      if (
-        existing &&
-        updatePayment({
-          ...existing,
-          amountPaise: paise,
-          mode: payMode,
-          note: payNote.trim() || undefined,
-        })
-      ) {
-        setEditingPaymentId(null);
-        setPayAmount('');
-        setPayNote('');
-        notify('Payment updated', 'success');
-      }
+    const paise = rupeesToPaise(payAmount);
+    if (paise <= 0) {
+      notify('Enter a valid payment amount.', 'warning');
       return;
     }
     if (
-      addPayment({
-        date: selectedDate,
-        partyId: activeParty.id,
+      recordMonthlyBillPayment({
+        billId: activePersistedBill.id,
         amountPaise: paise,
         mode: payMode,
-        note: payNote.trim() || undefined,
+        date: selectedDate,
+        note: payNote,
       })
     ) {
       setPayAmount('');
       setPayNote('');
-      notify('Payment recorded', 'success');
+      notify('Payment applied to monthly bill & employee summary', 'success');
     }
   };
 
@@ -163,15 +159,22 @@ export const PartyBillsScreen: React.FC = () => {
   return (
     <div>
       <PageHeader
-        title={`${STRINGS.bills.title} — ${formatDateIN(selectedDate)}`}
-        subtitle={STRINGS.bills.subtitle}
+        title={`${STRINGS.bills.title} — ${monthISO} (${daysInMonth} days)`}
+        subtitle="Customer-only monthly billing • Manual bulk Generate Bills • Editable Service Charge • Paid -> Employee collection sync & unpaid rollover."
         actions={
           <>
-            <Button variant="primary" size="sm" onClick={() => setShowAddBill(true)}>
-              <Plus className="h-4 w-4" />
-              {STRINGS.bills.addBill}
+            <input
+              type="month"
+              value={monthISO}
+              aria-label="Billing Month"
+              onChange={(e) => e.target.value && setMonthISO(e.target.value)}
+              className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-semibold text-[var(--ink-primary)]"
+            />
+            <Button variant="primary" size="sm" onClick={handleBulkGenerateBills}>
+              <FilePlus2 className="h-4 w-4" />
+              Generate Bills ({monthISO})
             </Button>
-            {bill && (
+            {activeCustomer && (
               <>
                 <Button variant="secondary" size="sm" onClick={() => handlePrint('a4')}>
                   <Printer className="h-4 w-4" />
@@ -187,347 +190,462 @@ export const PartyBillsScreen: React.FC = () => {
         }
       />
 
-      {/* Quick "+ Add" Supply Bill Modal */}
-      {showAddBill && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/40 p-4 backdrop-blur-[1px]">
-          <Card className="max-h-[90vh] w-full max-w-2xl overflow-y-auto p-5 shadow-[var(--shadow-elevated)]">
-            <div className="mb-4 flex items-center justify-between border-b border-[var(--border-ledger)] pb-3">
-              <div>
-                <h2 className="text-lg font-bold text-[var(--ink-primary)]">
-                  Add Supply Bill ({formatDateIN(selectedDate)})
-                </h2>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  Rates are loaded automatically for the selected date.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowAddBill(false)}
-                className="cursor-pointer rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {/* Monthly Overview KPI Cards */}
+      <div className="no-print mb-5 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          label="Generated Bills"
+          value={formatQty(monthSummary.totalCount)}
+          hint={`${monthSummary.pendingCount} Pending • ${monthSummary.paidCount} Paid`}
+          tone="primary"
+        />
+        <StatCard
+          label="Current Month Charges"
+          value={formatINR(monthSummary.totalCurrentChargePaise)}
+          hint={`Prev Unpaid Carry-Over: ${formatINR(monthSummary.totalCarryOverPaise)}`}
+          tone="default"
+        />
+        <StatCard
+          label="Collected on Bills"
+          value={formatINR(monthSummary.totalCollectedPaise)}
+          tone="in"
+          icon={<IndianRupee className="h-4 w-4" />}
+        />
+        <StatCard
+          label="Outstanding Balance"
+          value={formatINR(monthSummary.totalBalanceDuePaise)}
+          tone={monthSummary.totalBalanceDuePaise > 0 ? 'due' : 'in'}
+        />
+      </div>
 
-            <form onSubmit={handleCreateQuickBill} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-sm font-semibold text-[var(--ink-primary)]">
-                  Customer Name
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  list="bill-customer-history"
-                  value={quickCustomerName}
-                  onChange={(e) => setQuickCustomerName(e.target.value)}
-                  placeholder="Enter customer or agent name"
-                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-base font-medium text-[var(--ink-primary)]"
-                />
-                <datalist id="bill-customer-history">
-                  {db.partyNameHistory.map((n) => (
-                    <option key={n} value={n} />
-                  ))}
-                </datalist>
-              </div>
+      {/* Generated Monthly Bills Ledger Table */}
+      <Card className="no-print mb-5 overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search customer, location, or employee..."
+              className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-1.5 pl-9 pr-3 text-sm"
+            />
+          </div>
+          <select
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'all' | 'PENDING' | 'PAID' | 'ROLLED_OVER')
+            }
+            aria-label="Filter bill status"
+            className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm font-semibold"
+          >
+            <option value="all">All Statuses</option>
+            <option value="PENDING">PENDING</option>
+            <option value="PAID">PAID</option>
+            <option value="ROLLED_OVER">ROLLED OVER</option>
+          </select>
+        </div>
 
-              <div>
-                <div className="mb-2 text-sm font-semibold text-[var(--ink-primary)]">
-                  Select Newspapers &amp; Quantities
-                </div>
-                <div className="divide-y divide-[var(--border-ledger)] rounded-xl border border-[var(--border-ledger)]">
-                  {pubs.map((pub) => {
-                    const checked = Boolean(checkedPubs[pub.id]);
-                    const { rule } = resolveRateRule(pub.id, selectedDate, db.rateRules);
-                    const ratePaise = rule?.ratePaise ?? 0;
-                    const qty = parseInt(quickQty[pub.id] ?? '', 10) || 0;
-                    return (
-                      <div
-                        key={pub.id}
-                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 ${
-                          checked ? 'bg-[var(--accent-soft)]/65' : 'bg-[var(--bg-surface)]'
-                        }`}
+        {generatedBillsForMonth.length === 0 ? (
+          <EmptyState
+            title={`No bills generated yet for ${monthISO}`}
+            description={`Click "Generate Bills (${monthISO})" above on the 1st of the month (or use View Customers under an Employee) to create PENDING bills across all ${daysInMonth} calendar days.`}
+            actionLabel={`Generate Bills (${monthISO})`}
+            onAction={handleBulkGenerateBills}
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-app)] font-bold text-[var(--ink-secondary)]">
+                <tr>
+                  <th className="px-4 py-2.5 text-left">Customer</th>
+                  <th className="px-3 py-2.5 text-left">Employee</th>
+                  <th className="px-3 py-2.5 text-right">Paper Total ({daysInMonth}d)</th>
+                  <th className="w-32 px-3 py-2.5 text-right">Service Charge (₹)</th>
+                  <th className="px-3 py-2.5 text-right">Month Charge</th>
+                  <th className="px-3 py-2.5 text-right">Prev Unpaid</th>
+                  <th className="px-3 py-2.5 text-right">Total Due</th>
+                  <th className="px-3 py-2.5 text-right">Balance Due</th>
+                  <th className="px-3 py-2.5 text-center">Status</th>
+                  <th className="px-4 py-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
+                {generatedBillsForMonth.map((b) => {
+                  const isSelected = activeCustomer?.id === b.customerId;
+                  const statusTone =
+                    b.status === 'PAID'
+                      ? 'in'
+                      : b.status === 'ROLLED_OVER'
+                        ? 'amber'
+                        : 'due';
+                  return (
+                    <tr
+                      key={b.id}
+                      onClick={() => setSelectedCustomerId(b.customerId)}
+                      className={`cursor-pointer transition ${
+                        isSelected ? 'bg-[var(--accent-soft)]/70' : 'hover:bg-[var(--bg-app)]'
+                      }`}
+                    >
+                      <td className="px-4 py-2.5">
+                        <div className="font-semibold text-[var(--ink-primary)]">
+                          {b.customerName}
+                        </div>
+                        <div className="text-xs text-[var(--ink-muted)]">
+                          {b.location || '—'} • <span className="capitalize">{b.billingType}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
+                        {b.assignedEmployeeName || 'Unassigned'}
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right">
+                        {formatINR(b.paperTotalPaise)}
+                      </td>
+                      <td
+                        className="px-3 py-1.5 text-right"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <label className="flex flex-1 cursor-pointer items-center gap-3 text-base font-medium">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = e.target.checked;
-                              setCheckedPubs((prev) => ({ ...prev, [pub.id]: next }));
-                              if (next && !quickQty[pub.id]) {
-                                setQuickQty((prev) => ({ ...prev, [pub.id]: '1' }));
-                              }
-                            }}
-                            className="h-4 w-4 accent-[var(--accent-primary)]"
-                          />
-                          <span>{pubLabel(pub)}</span>
-                          <span className="tabular-nums text-xs text-[var(--ink-muted)]">
-                            ({formatINR(ratePaise)}/copy)
-                          </span>
-                        </label>
-                        {checked && (
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="number"
-                              min={1}
-                              step={1}
-                              value={quickQty[pub.id] ?? ''}
-                              onChange={(e) =>
-                                setQuickQty((prev) => ({ ...prev, [pub.id]: e.target.value }))
-                              }
-                              placeholder="Qty"
-                              className="tabular-nums w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-right text-base font-bold text-[var(--ink-primary)]"
-                            />
-                            <span className="tabular-nums w-20 text-right text-sm font-semibold text-[var(--status-paid-ink)]">
-                              {formatINR(lineTotalPaise(qty, ratePaise))}
-                            </span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="1"
+                          disabled={b.status === 'ROLLED_OVER'}
+                          value={
+                            b.serviceChargePaise === 0
+                              ? '0'
+                              : paiseToRupeesInput(b.serviceChargePaise)
+                          }
+                          aria-label={`${b.customerName} service charge`}
+                          onChange={(e) =>
+                            updateMonthlyBillServiceCharge(
+                              b.id,
+                              rupeesToPaise(e.target.value)
+                            )
+                          }
+                          className="tabular-nums w-24 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-right text-sm font-bold disabled:opacity-50"
+                        />
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right font-semibold">
+                        {formatINR(b.currentMonthChargePaise)}
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right">
+                        <div>{formatINR(b.previousUnpaidCarryOverPaise)}</div>
+                        {b.previousUnpaidCarryOverPaise > 0 && b.rolledOverFromMonth && (
+                          <div className="text-[11px] font-semibold text-[var(--accent-due)]">
+                            {b.rolledOverFromMonth} Unpaid
                           </div>
                         )}
-                      </div>
-                    );
-                  })}
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right font-bold">
+                        {formatINR(b.totalAmountDuePaise)}
+                      </td>
+                      <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--accent-due)]">
+                        {formatINR(b.balanceDuePaise)}
+                      </td>
+                      <td className="px-3 py-2.5 text-center">
+                        <Badge tone={statusTone}>{b.status}</Badge>
+                      </td>
+                      <td
+                        className="px-4 py-2.5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {b.status === 'PENDING' && (
+                          <Button
+                            size="sm"
+                            variant="in"
+                            onClick={() => {
+                              if (markMonthlyBillPaid(b.id, { date: selectedDate })) {
+                                notify(
+                                  `Marked ${b.customerName} (${monthISO}) as Paid — synced to employee summary.`,
+                                  'success'
+                                );
+                              }
+                            }}
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Mark Paid
+                          </Button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {/* Customer Detail: Non-Delivery Skip Toggles + A4/80mm Print Preview + Settlement */}
+      {activeCustomer && activeComputedBill && (
+        <div className="grid gap-5 lg:grid-cols-12">
+          {/* Customer Selector & Non-Delivery Skips */}
+          <Card className="no-print space-y-4 p-4 lg:col-span-5">
+            <div>
+              <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                Inspect Customer ({customers.length} active customers)
+              </label>
+              <select
+                value={activeCustomer.id}
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm font-semibold"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {partyLabel(c)} {c.area ? `(${c.area})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] p-3 text-sm">
+              <div>
+                <div className="font-bold text-[var(--ink-primary)]">{partyLabel(activeCustomer)}</div>
+                <div className="text-xs text-[var(--ink-secondary)]">
+                  Employee:{' '}
+                  <strong>
+                    {resolveAssignedEmployee(activeCustomer, db.employees)?.name ?? 'Unassigned'}
+                  </strong>{' '}
+                  • Billing: <strong className="capitalize">{activeCustomer.billingType ?? 'monthly'}</strong>
                 </div>
               </div>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  const bill = generateCustomerMonthlyBill(monthISO, activeCustomer.id);
+                  if (bill) notify(`Updated bill for ${bill.customerName}`, 'success');
+                }}
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                {activePersistedBill ? 'Refresh Bill' : 'Generate Bill'}
+              </Button>
+            </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-ledger)] pt-3">
-                <div className="text-base font-bold text-[var(--ink-primary)]">
-                  Estimated Bill:{' '}
-                  <span className="tabular-nums text-[var(--status-paid-ink)]">
-                    {formatINR(quickBillEstimatePaise)}
-                  </span>
+            {/* Whole-Day Non-Delivery Skips */}
+            <div>
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-[var(--ink-secondary)]">
+                <CalendarX2 className="h-3.5 w-3.5 text-[var(--accent-due)]" />
+                Non-Delivery Skip Days ({monthISO} — Customer × Day)
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+                  const dateISO = `${monthISO}-${String(day).padStart(2, '0')}`;
+                  const { skippedAll } = isDeliverySkipped(
+                    db.skippedDeliveries ?? [],
+                    activeCustomer.id,
+                    dateISO
+                  );
+                  return (
+                    <button
+                      key={dateISO}
+                      type="button"
+                      onClick={() => toggleCustomerDaySkip(dateISO, activeCustomer.id)}
+                      className={`tabular-nums cursor-pointer rounded border py-1 text-xs font-bold transition ${
+                        skippedAll
+                          ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                          : 'border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Individual Paper Skip for Selected Date */}
+            {activeComputedBill.lines.length > 0 && (
+              <div>
+                <div className="mb-1.5 text-xs font-bold text-[var(--ink-secondary)]">
+                  Paper Skips on {formatDateIN(selectedDate)} (Customer × Paper × Day)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(activeCustomer.defaultQty ?? {})
+                    .filter(([, q]) => q > 0)
+                    .map(([pubId]) => {
+                      const pub = db.publications.find((p) => p.id === pubId);
+                      const { skippedAll, skippedPaper } = isDeliverySkipped(
+                        db.skippedDeliveries ?? [],
+                        activeCustomer.id,
+                        selectedDate,
+                        pubId
+                      );
+                      return (
+                        <button
+                          key={pubId}
+                          type="button"
+                          disabled={skippedAll}
+                          onClick={() =>
+                            toggleCustomerPaperSkip(selectedDate, activeCustomer.id, pubId)
+                          }
+                          className={`cursor-pointer rounded-md border px-2.5 py-1 text-xs font-semibold ${
+                            skippedPaper || skippedAll
+                              ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                              : 'border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          {pub ? pubLabel(pub) : pubId}
+                          {skippedPaper ? ' (Skipped)' : ''}
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {/* Partial Payment Entry */}
+            {activePersistedBill && activePersistedBill.status === 'PENDING' && (
+              <form
+                onSubmit={handlePartialPayment}
+                className="space-y-2 border-t border-[var(--border-ledger)] pt-3"
+              >
+                <div className="text-xs font-bold text-[var(--ink-secondary)]">
+                  Record Partial / Full Payment
                 </div>
                 <div className="flex gap-2">
-                  <Button variant="secondary" onClick={() => setShowAddBill(false)}>
-                    {STRINGS.cancel}
-                  </Button>
-                  <Button type="submit" variant="primary">
-                    Generate &amp; Save Bill
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="Amount ₹"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(e.target.value)}
+                    className="tabular-nums flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-right text-sm font-bold"
+                  />
+                  <select
+                    value={payMode}
+                    onChange={(e) => setPayMode(e.target.value as PaymentMode)}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1.5 text-xs font-semibold"
+                  >
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="bank">Bank</option>
+                    <option value="cheque">Cheque</option>
+                  </select>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    placeholder="Note"
+                    value={payNote}
+                    onChange={(e) => setPayNote(e.target.value)}
+                    className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
+                  />
+                  <Button type="submit" size="sm" variant="in">
+                    Apply Payment
                   </Button>
                 </div>
-              </div>
-            </form>
+              </form>
+            )}
           </Card>
-        </div>
-      )}
 
-      {billableParties.length === 0 ? (
-        <Card>
-          <EmptyState
-            title="No supply bills yet"
-            description="Click Add to create a customer bill from today's newspaper rates."
-            actionLabel="+ Add Bill"
-            onAction={() => setShowAddBill(true)}
-          />
-        </Card>
-      ) : (
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Party selector sidebar */}
-          <Card className="no-print overflow-hidden lg:col-span-4">
-            <div className="border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3 text-sm font-bold text-[var(--ink-secondary)]">
-              {STRINGS.bills.allParties} ({allBills.length})
-            </div>
-            <div className="divide-y divide-[var(--border-ledger)]">
-              {allBills.map((b) => {
-                const selected = activeParty?.id === b.party.id;
+          {/* A4 / 80mm Print Preview Card */}
+          <div className="lg:col-span-7">
+            {(() => {
+              const paperTotal =
+                activePersistedBill?.paperTotalPaise ?? activeComputedBill.netBillPaise;
+              const serviceCharge = activePersistedBill?.serviceChargePaise ?? 0;
+              const currentCharge = paperTotal + serviceCharge;
+              const prevCarry =
+                activePersistedBill?.previousUnpaidCarryOverPaise ??
+                activeComputedBill.previousBalancePaise;
+              const totalDue = currentCharge + prevCarry;
+              const paid =
+                activePersistedBill?.paidAmountPaise ?? activeComputedBill.paidPaise;
+              const balanceDue = totalDue - paid;
+
+              if (previewMode === 'thermal80') {
                 return (
-                  <button
-                    key={b.party.id}
-                    type="button"
-                    onClick={() => setSelectedPartyId(b.party.id)}
-                    className={`flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left transition ${
-                      selected
-                        ? 'bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent-primary)]'
-                        : 'hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-base font-bold text-[var(--ink-primary)]">
-                        {partyLabel(b.party)}
+                  <div className="print-surface thermal-preview-box thermal-receipt">
+                    <div className="border-b border-dashed border-[var(--border-strong)] pb-2 text-center">
+                      <div className="text-sm font-bold">
+                        {db.settings.agencyNameEn || STRINGS.appName}
                       </div>
-                      <div className="tabular-nums mt-0.5 text-xs text-[var(--ink-muted)]">
-                        Net: {formatINR(b.netPaise)} • Paid: {formatINR(b.paidPaise)}
+                      <div className="text-[11px]">{partyLabel(activeCustomer)}</div>
+                      <div className="text-[11px] text-[var(--ink-muted)]">
+                        Monthly Bill • {monthISO} ({daysInMonth} days)
                       </div>
                     </div>
-                    <div className="tabular-nums shrink-0 text-right">
-                      <div
-                        className={`text-base font-bold ${
-                          b.newBalancePaise > 0
-                            ? 'text-[var(--status-due-ink)]'
-                            : 'text-[var(--status-paid-ink)]'
-                        }`}
-                      >
-                        {formatINR(b.newBalancePaise)}
-                      </div>
-                      <div className="text-[11px] text-[var(--ink-muted)]">Due</div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </Card>
-
-          {/* Active Bill & Payment */}
-          {bill && (
-            <div className="space-y-4 lg:col-span-8">
-              <div className="no-print flex flex-wrap items-center justify-between gap-2">
-                <div className="flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setPreviewMode('a4')}
-                    className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
-                      previewMode === 'a4'
-                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
-                        : 'text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {STRINGS.bills.a4}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPreviewMode('thermal80')}
-                    className={`cursor-pointer rounded-md px-3 py-1.5 text-sm font-semibold ${
-                      previewMode === 'thermal80'
-                        ? 'bg-[var(--accent-primary)] text-[var(--ink-on-accent)]'
-                        : 'text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {STRINGS.bills.thermal}
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-                    <input
-                      type="checkbox"
-                      checked={showAllPubLines}
-                      onChange={(e) => setShowAllPubLines(e.target.checked)}
-                      className="accent-[var(--accent-primary)]"
-                    />
-                    Show all newspapers
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)]">
-                    Comm %:
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.25"
-                      value={bpsToPercentLabel(bill.party.commissionBps)}
-                      onChange={(e) =>
-                        upsertParty({ ...bill.party, commissionBps: percentToBps(e.target.value) })
-                      }
-                      className="tabular-nums w-12 bg-transparent text-right font-bold outline-none"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {previewMode === 'thermal80' ? (
-                <div className="print-surface thermal-preview-box thermal-receipt">
-                  <div className="border-b border-dashed border-[var(--border-strong)] pb-2 text-center">
-                    <div className="text-sm font-bold">{db.settings.agencyNameEn}</div>
-                    <div className="text-[11px] text-[var(--ink-secondary)]">
-                      {STRINGS.bills.receiptTitle}
-                    </div>
-                    <div className="tabular-nums mt-1 text-[11px]">
-                      {formatDateIN(selectedDate)} • {partyLabel(bill.party)}
-                    </div>
-                  </div>
-                  <table className="my-2 w-full text-[11px]">
-                    <thead className="border-b border-dashed border-[var(--border-strong)]">
-                      <tr>
-                        <th className="py-1 text-left">Item</th>
-                        <th className="py-1 text-right">Qty</th>
-                        <th className="py-1 text-right">Rate</th>
-                        <th className="py-1 text-right">Amt</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {bill.lines
-                        .filter((l) => l.suppliedQty > 0 || l.returnedQty > 0)
-                        .map((l) => (
-                          <tr key={l.publication.id}>
+                    <table className="my-2 w-full text-[11px]">
+                      <thead>
+                        <tr className="border-b border-dashed border-[var(--border-strong)]">
+                          <th className="py-1 text-left">Paper</th>
+                          <th className="py-1 text-right">Days×Qty</th>
+                          <th className="py-1 text-right">Net</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeComputedBill.lines.map((l) => (
+                          <tr key={`${l.publication.id}-${l.ratePaise}`}>
                             <td className="py-0.5">{pubLabel(l.publication)}</td>
-                            <td className="tabular-nums py-0.5 text-right">{l.suppliedQty}</td>
-                            <td className="tabular-nums py-0.5 text-right">{formatINR(l.ratePaise)}</td>
-                            <td className="tabular-nums py-0.5 text-right">{formatINR(l.grossPaise)}</td>
+                            <td className="tabular-nums py-0.5 text-right">
+                              {l.billedDays}×{l.dailyQty}
+                            </td>
+                            <td className="tabular-nums py-0.5 text-right">
+                              {formatINR(l.netPaise)}
+                            </td>
                           </tr>
                         ))}
-                    </tbody>
-                  </table>
-                  <div className="space-y-1 border-t border-dashed border-[var(--border-strong)] pt-2 text-[11.5px]">
-                    <div className="flex justify-between">
-                      <span>Gross</span>
-                      <span className="tabular-nums">{formatINR(bill.grossPaise)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Commission</span>
-                      <span className="tabular-nums">−{formatINR(bill.commissionPaise)}</span>
-                    </div>
-                    {bill.returnCreditPaise > 0 && (
+                      </tbody>
+                    </table>
+                    <div className="space-y-1 border-t border-dashed border-[var(--border-strong)] pt-2 text-[11.5px]">
                       <div className="flex justify-between">
-                        <span>Returns</span>
-                        <span className="tabular-nums">−{formatINR(bill.returnCreditPaise)}</span>
+                        <span>Paper Total</span>
+                        <span className="tabular-nums">{formatINR(paperTotal)}</span>
                       </div>
-                    )}
-                    {bill.extraLines.map((xl) => (
-                      <div key={xl.extra.id} className="flex justify-between">
-                        <span>{xl.extra.name}</span>
-                        <span className="tabular-nums">
-                          {xl.amountPaise >= 0
-                            ? formatINR(xl.amountPaise)
-                            : `−${formatINR(-xl.amountPaise)}`}
-                        </span>
+                      <div className="flex justify-between">
+                        <span>Service Charge</span>
+                        <span className="tabular-nums">{formatINR(serviceCharge)}</span>
                       </div>
-                    ))}
-                    <div className="flex justify-between border-t border-dotted border-[var(--border-strong)] pt-1 font-bold">
-                      <span>Net Bill</span>
-                      <span className="tabular-nums">{formatINR(bill.netPaise)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Opening Balance</span>
-                      <span className="tabular-nums">{formatINR(bill.previousBalancePaise)}</span>
-                    </div>
-                    <div className="flex justify-between font-bold">
-                      <span>Total Due</span>
-                      <span className="tabular-nums">{formatINR(bill.totalDuePaise)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Paid</span>
-                      <span className="tabular-nums">−{formatINR(bill.paidPaise)}</span>
-                    </div>
-                    <div className="flex justify-between border-t border-[var(--ink-primary)] pt-1 text-sm font-bold">
-                      <span>Closing Balance</span>
-                      <span className="tabular-nums">{formatINR(bill.newBalancePaise)}</span>
+                      <div className="flex justify-between font-semibold">
+                        <span>Current Month Charge</span>
+                        <span className="tabular-nums">{formatINR(currentCharge)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Previous Unpaid</span>
+                        <span className="tabular-nums">{formatINR(prevCarry)}</span>
+                      </div>
+                      <div className="flex justify-between font-bold">
+                        <span>Total Due</span>
+                        <span className="tabular-nums">{formatINR(totalDue)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Paid</span>
+                        <span className="tabular-nums">−{formatINR(paid)}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-[var(--ink-primary)] pt-1 text-sm font-bold">
+                        <span>Balance Due</span>
+                        <span className="tabular-nums">{formatINR(balanceDue)}</span>
+                      </div>
                     </div>
                   </div>
-                  <div className="mt-3 border-t border-dashed border-[var(--border-strong)] pt-1.5 text-center text-[10px] text-[var(--ink-muted)]">
-                    Thank you!
-                  </div>
-                </div>
-              ) : (
+                );
+              }
+
+              return (
                 <Card className="print-surface overflow-hidden">
                   <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-5 py-4">
                     <div>
                       <div className="text-lg font-bold text-[var(--ink-primary)]">
-                        {partyLabel(bill.party)}
+                        {partyLabel(activeCustomer)}
                       </div>
                       <div className="text-xs text-[var(--ink-secondary)]">
-                        {db.settings.agencyNameEn || STRINGS.appName} • {formatDateIN(selectedDate)}
+                        {db.settings.agencyNameEn || STRINGS.appName} • {monthISO} ({daysInMonth} days)
+                        {activePersistedBill?.rolledOverFromMonth &&
+                          prevCarry > 0 &&
+                          ` • ${activePersistedBill.rolledOverFromMonth} Unpaid`}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-xs font-semibold text-[var(--ink-muted)]">
-                        {STRINGS.bills.newBalance}
-                      </div>
+                      <div className="text-xs font-semibold text-[var(--ink-muted)]">Balance Due</div>
                       <div
                         className={`tabular-nums text-2xl font-bold ${
-                          bill.newBalancePaise > 0
+                          balanceDue > 0
                             ? 'text-[var(--status-due-ink)]'
                             : 'text-[var(--status-paid-ink)]'
                         }`}
                       >
-                        {formatINR(bill.newBalancePaise)}
+                        {formatINR(balanceDue)}
                       </div>
                     </div>
                   </div>
@@ -536,311 +654,67 @@ export const PartyBillsScreen: React.FC = () => {
                     <table className="w-full text-sm">
                       <thead className="border-b border-[var(--border-ledger)] bg-[var(--bg-app)] text-xs font-bold text-[var(--ink-secondary)]">
                         <tr>
-                          <th className="px-4 py-2.5 text-left">Newspaper</th>
-                          <th className="px-3 py-2.5 text-right">{STRINGS.copies}</th>
-                          <th className="px-3 py-2.5 text-right">{STRINGS.rate}</th>
-                          <th className="px-3 py-2.5 text-right">Gross</th>
-                          <th className="px-3 py-2.5 text-right">Comm %</th>
-                          <th className="px-3 py-2.5 text-right">Comm</th>
-                          <th className="px-3 py-2.5 text-right">Return</th>
-                          <th className="px-4 py-2.5 text-right">Net</th>
+                          <th className="px-4 py-2 text-left">Newspaper</th>
+                          <th className="px-3 py-2 text-right">Qty / Day</th>
+                          <th className="px-3 py-2 text-right">Billed Days</th>
+                          <th className="px-3 py-2 text-right">Rate</th>
+                          <th className="px-4 py-2 text-right">Net</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-ledger)]">
-                        {bill.lines
-                          .filter((l) => showAllPubLines || l.suppliedQty > 0 || l.returnedQty > 0)
-                          .map((l) => (
-                            <tr key={l.publication.id}>
-                              <td className="px-4 py-2 font-semibold">{pubLabel(l.publication)}</td>
-                              <td className="tabular-nums px-2 py-1.5 text-right">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1}
-                                  value={l.suppliedQty === 0 ? '' : l.suppliedQty}
-                                  placeholder="0"
-                                  onFocus={(e) => e.target.select()}
-                                  onChange={(e) =>
-                                    setSupplyQty(
-                                      selectedDate,
-                                      bill.party.id,
-                                      l.publication.id,
-                                      e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
-                                    )
-                                  }
-                                  className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-1.5 py-1 text-right text-sm font-semibold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-                                />
-                                <span className="print-only tabular-nums">{formatQty(l.suppliedQty)}</span>
-                              </td>
-                              <td className="tabular-nums px-2 py-1.5 text-right">
-                                {isOwner ? (
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="0.01"
-                                    value={l.ratePaise === 0 ? '' : paiseToRupeesInput(l.ratePaise)}
-                                    placeholder="0"
-                                    onFocus={(e) => e.target.select()}
-                                    onChange={(e) => {
-                                      const raw = e.target.value;
-                                      if (raw.trim().startsWith('-')) return;
-                                      const paise = rupeesToPaise(raw);
-                                      const { rule: curRule } = resolveRateRule(
-                                        l.publication.id,
-                                        selectedDate,
-                                        db.rateRules
-                                      );
-                                      const sameDay = curRule?.effectiveFrom === selectedDate;
-                                      const preservedWeekday = curRule ? curRule.weekday : null;
-                                      upsertRateRule({
-                                        id: sameDay
-                                          ? curRule!.id
-                                          : `rate-${l.publication.id}-${selectedDate}-${preservedWeekday ?? 'all'}`,
-                                        publicationId: l.publication.id,
-                                        effectiveFrom: selectedDate,
-                                        weekday: preservedWeekday,
-                                        purchaseRatePaise: curRule?.purchaseRatePaise ?? paise,
-                                        ratePaise: paise,
-                                        isConfirmed: true,
-                                      });
-                                    }}
-                                    className="tabular-nums no-print w-16 rounded border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-1.5 py-1 text-right text-sm text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-                                  />
-                                ) : (
-                                  <span className="no-print text-sm">{formatINR(l.ratePaise)}</span>
-                                )}
-                                <span className="print-only tabular-nums">{formatINR(l.ratePaise)}</span>
-                              </td>
-                              <td className="tabular-nums px-3 py-2 text-right font-medium">
-                                {formatINR(l.grossPaise)}
-                              </td>
-                              <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-muted)]">
-                                {bpsToPercentLabel(l.commissionBps)}%
-                              </td>
-                              <td className="tabular-nums px-3 py-2 text-right text-[var(--ink-secondary)]">
-                                −{formatINR(l.commissionPaise)}
-                              </td>
-                              <td className="tabular-nums px-2 py-1.5 text-right text-[var(--status-due-ink)]">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={l.suppliedQty}
-                                  step={1}
-                                  disabled={l.suppliedQty === 0 && l.returnedQty === 0}
-                                  value={l.returnedQty === 0 ? '' : l.returnedQty}
-                                  placeholder="0"
-                                  onFocus={(e) => e.target.select()}
-                                  onChange={(e) =>
-                                    setReturnQty(
-                                      selectedDate,
-                                      bill.party.id,
-                                      l.publication.id,
-                                      e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
-                                    )
-                                  }
-                                  className="tabular-nums no-print w-14 rounded border border-[var(--border-ledger)] bg-[var(--bg-surface)] px-1.5 py-1 text-right text-sm text-[var(--status-due-ink)] focus:border-[var(--status-due-solid)] focus:bg-[var(--status-due-bg)] disabled:opacity-40"
-                                />
-                                <span className="print-only tabular-nums">
-                                  {l.returnedQty > 0
-                                    ? `${l.returnedQty} (−${formatINR(l.returnCreditPaise)})`
-                                    : '—'}
-                                </span>
-                              </td>
-                              <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--status-paid-ink)]">
-                                {formatINR(l.netPaise)}
-                              </td>
-                            </tr>
-                          ))}
-                        {!showAllPubLines && bill.totalSuppliedQty === 0 && bill.totalReturnedQty === 0 && (
-                          <tr>
-                            <td colSpan={8} className="px-4 py-6 text-center text-[var(--ink-muted)]">
-                              No items on this date. Toggle &quot;Show all newspapers&quot; or click + Add.
+                        {activeComputedBill.lines.map((l) => (
+                          <tr key={`${l.publication.id}-${l.ratePaise}`}>
+                            <td className="px-4 py-2 font-semibold">{pubLabel(l.publication)}</td>
+                            <td className="tabular-nums px-3 py-2 text-right">{l.dailyQty}</td>
+                            <td className="tabular-nums px-3 py-2 text-right">{l.billedDays}</td>
+                            <td className="tabular-nums px-3 py-2 text-right">
+                              {formatINR(l.ratePaise)}
+                            </td>
+                            <td className="tabular-nums px-4 py-2 text-right font-semibold">
+                              {formatINR(l.netPaise)}
                             </td>
                           </tr>
-                        )}
+                        ))}
                       </tbody>
                     </table>
                   </div>
 
-                  <div className="grid gap-3 border-t-2 border-[var(--border-strong)] bg-[var(--bg-app)] p-5 sm:grid-cols-2">
-                    <div className="space-y-2 text-sm">
-                      <div className="flex justify-between">
-                        <span className="text-[var(--ink-secondary)]">{STRINGS.bills.gross}</span>
-                        <span className="tabular-nums font-semibold">{formatINR(bill.grossPaise)}</span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[var(--ink-secondary)]">{STRINGS.bills.commission}</span>
-                        <span className="tabular-nums font-semibold">−{formatINR(bill.commissionPaise)}</span>
-                      </div>
-                      {bill.returnCreditPaise > 0 && (
-                        <div className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">{STRINGS.bills.returnCredit}</span>
-                          <span className="tabular-nums font-semibold">−{formatINR(bill.returnCreditPaise)}</span>
-                        </div>
-                      )}
-                      {bill.extraLines.map((xl) => (
-                        <div key={xl.extra.id} className="flex justify-between">
-                          <span className="text-[var(--ink-secondary)]">{xl.extra.name}</span>
-                          <span className="tabular-nums font-semibold">
-                            {xl.amountPaise >= 0
-                              ? `+${formatINR(xl.amountPaise)}`
-                              : `−${formatINR(-xl.amountPaise)}`}
-                          </span>
-                        </div>
-                      ))}
-                      <div className="flex justify-between border-t border-[var(--border-ledger)] pt-2 text-base font-bold text-[var(--status-paid-ink)]">
-                        <span>{STRINGS.bills.netBill}</span>
-                        <span className="tabular-nums">{formatINR(bill.netPaise)}</span>
-                      </div>
+                  <div className="space-y-2 border-t-2 border-[var(--border-strong)] bg-[var(--bg-app)] p-5 text-sm">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ink-secondary)]">Paper Total</span>
+                      <span className="tabular-nums font-semibold">{formatINR(paperTotal)}</span>
                     </div>
-                    <div className="space-y-2 rounded-xl border border-[var(--border-ledger)] bg-[var(--bg-surface)] p-4 text-sm">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[var(--ink-secondary)]">{STRINGS.bills.oldBalance}</span>
-                        <span className="tabular-nums font-semibold">{formatINR(bill.previousBalancePaise)}</span>
-                      </div>
-                      <div className="flex justify-between font-bold">
-                        <span>{STRINGS.bills.totalDue}</span>
-                        <span className="tabular-nums">{formatINR(bill.totalDuePaise)}</span>
-                      </div>
-                      <div className="flex justify-between text-[var(--status-paid-ink)]">
-                        <span>{STRINGS.bills.paidToday}</span>
-                        <span className="tabular-nums font-bold">−{formatINR(bill.paidPaise)}</span>
-                      </div>
-                      <div className="flex justify-between border-t border-[var(--border-strong)] pt-2 text-base font-bold text-[var(--status-due-ink)]">
-                        <span>{STRINGS.bills.newBalance}</span>
-                        <span className="tabular-nums">{formatINR(bill.newBalancePaise)}</span>
-                      </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ink-secondary)]">Service Charge</span>
+                      <span className="tabular-nums font-semibold">{formatINR(serviceCharge)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-[var(--ink-primary)]">
+                      <span>Current Month Charge</span>
+                      <span className="tabular-nums">{formatINR(currentCharge)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--ink-secondary)]">
+                        Previous Unpaid Carry-Over
+                      </span>
+                      <span className="tabular-nums font-semibold">{formatINR(prevCarry)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold">
+                      <span>Total Amount Due</span>
+                      <span className="tabular-nums">{formatINR(totalDue)}</span>
+                    </div>
+                    <div className="flex justify-between text-[var(--status-paid-ink)]">
+                      <span>Paid Amount</span>
+                      <span className="tabular-nums font-bold">−{formatINR(paid)}</span>
+                    </div>
+                    <div className="flex justify-between border-t border-[var(--border-strong)] pt-2 text-base font-bold text-[var(--status-due-ink)]">
+                      <span>Balance Due</span>
+                      <span className="tabular-nums">{formatINR(balanceDue)}</span>
                     </div>
                   </div>
                 </Card>
-              )}
-
-              {/* Payment on the same screen */}
-              <Card className="no-print p-4">
-                <div className="mb-3 flex items-center gap-2 text-base font-bold text-[var(--ink-primary)]">
-                  <IndianRupee className="h-4 w-4 text-[var(--status-paid-ink)]" />
-                  {STRINGS.bills.recordPayment} — {partyLabel(bill.party)}
-                </div>
-                <form onSubmit={handleRecordPayment} className="grid gap-3 sm:grid-cols-12">
-                  <div className="sm:col-span-3">
-                    <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-                      {STRINGS.amount} (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={payAmount}
-                      onChange={(e) => setPayAmount(e.target.value)}
-                      placeholder="0"
-                      className="tabular-nums w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-base font-bold text-[var(--ink-primary)]"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-                      {STRINGS.bills.paymentMode}
-                    </label>
-                    <select
-                      value={payMode}
-                      onChange={(e) => setPayMode(e.target.value as PaymentEntry['mode'])}
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-base text-[var(--ink-primary)]"
-                    >
-                      <option value="cash">{STRINGS.bills.cash}</option>
-                      <option value="upi">{STRINGS.bills.upi}</option>
-                      <option value="bank">{STRINGS.bills.bank}</option>
-                      <option value="cheque">{STRINGS.bills.cheque}</option>
-                    </select>
-                  </div>
-                  <div className="sm:col-span-4">
-                    <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
-                      {STRINGS.note}
-                    </label>
-                    <input
-                      type="text"
-                      value={payNote}
-                      onChange={(e) => setPayNote(e.target.value)}
-                      placeholder="Optional note"
-                      className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 text-base text-[var(--ink-primary)]"
-                    />
-                  </div>
-                  <div className="flex items-end gap-1.5 sm:col-span-2">
-                    <Button type="submit" variant="in" className="w-full">
-                      {editingPaymentId ? STRINGS.save : STRINGS.add}
-                    </Button>
-                    {editingPaymentId && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          setEditingPaymentId(null);
-                          setPayAmount('');
-                          setPayNote('');
-                        }}
-                      >
-                        ×
-                      </Button>
-                    )}
-                  </div>
-                </form>
-
-                {bill.payments.length > 0 && (
-                  <div className="mt-4 border-t border-[var(--border-ledger)] pt-3">
-                    <div className="mb-2 text-xs font-bold uppercase tracking-wide text-[var(--ink-muted)]">
-                      Payments on {formatDateIN(selectedDate)}
-                    </div>
-                    <div className="space-y-1.5">
-                      {bill.payments.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-sm"
-                        >
-                          <div>
-                            <span className="tabular-nums font-bold text-[var(--status-paid-ink)]">
-                              {formatINR(p.amountPaise)}
-                            </span>
-                            <Badge tone="neutral" className="ml-2">
-                              {STRINGS.bills[p.mode]}
-                            </Badge>
-                            {p.note && (
-                              <span className="ml-2 text-xs text-[var(--ink-secondary)]">{p.note}</span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-0.5">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => {
-                                setEditingPaymentId(p.id);
-                                setPayAmount(paiseToRupeesInput(p.amountPaise));
-                                setPayMode(p.mode);
-                                setPayNote(p.note ?? '');
-                              }}
-                              aria-label="Edit payment"
-                            >
-                              <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => {
-                                if (window.confirm(`Delete payment ${formatINR(p.amountPaise)}?`)) {
-                                  deletePayment(p.id);
-                                }
-                              }}
-                              aria-label="Delete payment"
-                            >
-                              <Trash2 className="h-4 w-4 text-[var(--status-due-ink)]" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </Card>
-            </div>
-          )}
+              );
+            })()}
+          </div>
         </div>
       )}
     </div>

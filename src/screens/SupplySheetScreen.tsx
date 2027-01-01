@@ -1,8 +1,18 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Check, Pencil, Plus, Printer, Search, Trash2, X } from 'lucide-react';
-import { computeStockSummary, formatDateIN } from '../domain/calculations';
-import { formatQty } from '../domain/money';
-import { STRINGS, partyLabel, pubLabel } from '../i18n/strings';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Printer, Search, Trash2, UserCheck } from 'lucide-react';
+import {
+  computeEmployeeSupplySheet,
+  computeEmployeeSupplySalesComparison,
+  formatDateIN,
+} from '../domain/calculations';
+import {
+  formatINR,
+  formatQty,
+  lineTotalPaise,
+  paiseToRupeesInput,
+  rupeesToPaise,
+} from '../domain/money';
+import { STRINGS, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { printWithMode } from '../utils/export';
 import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
@@ -12,162 +22,157 @@ export const SupplySheetScreen: React.FC = () => {
     db,
     isOwner,
     selectedDate,
-    setSupplyQty,
-    setReturnQty,
-    addPartyByName,
-    renameParty,
-    deleteParty,
-    clearDaySupplies,
+    setEmployeeSupplyQty,
+    setEmployeeReturnQty,
+    setEmployeeActualSales,
+    clearDayEmployeeSupplies,
+    addEmployeeByName,
     notify,
   } = useApp();
 
   const [query, setQuery] = useState('');
-  const [newName, setNewName] = useState('');
-  const [showSuggestions, setShowSuggestions] = useState(false);
-  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
-  const [editNameValue, setEditNameValue] = useState('');
+  const [newEmployeeName, setNewEmployeeName] = useState('');
+  const [newEmployeeArea, setNewEmployeeArea] = useState('');
+  const [activePubTab, setActivePubTab] = useState<string>('all');
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [cellErrors, setCellErrors] = useState<Record<string, string>>({});
+  const [salesDrafts, setSalesDrafts] = useState<Record<string, string>>({});
   const addInputRef = useRef<HTMLInputElement | null>(null);
-  const cellRefs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+
+  useEffect(() => {
+    setDrafts({});
+    setCellErrors({});
+    setSalesDrafts({});
+  }, [selectedDate]);
 
   const pubs = useMemo(
-    () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
+    () =>
+      [...db.publications]
+        .filter((p) => p.active && !p.deletedAt)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
     [db.publications]
   );
 
-  // Exclude archived parties; keep old isHome entries intact in storage
-  const parties = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return [...db.parties]
-      .filter((p) => p.active && !p.isHome)
-      .sort((a, b) => a.sortOrder - b.sortOrder)
+  const effectivePubs = useMemo(
+    () => (activePubTab === 'all' ? pubs : pubs.filter((p) => p.id === activePubTab)),
+    [activePubTab, pubs]
+  );
+
+  const sheets = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return effectivePubs
+      .map((pub) => {
+        const sheet = computeEmployeeSupplySheet(selectedDate, pub.id, db);
+        if (!sheet) return null;
+        const comparison = computeEmployeeSupplySalesComparison(selectedDate, pub.id, db);
+        const filteredRows = needle
+          ? sheet.rows.filter(
+              (r) =>
+                r.employee.name.toLowerCase().includes(needle) ||
+                r.employee.area.toLowerCase().includes(needle)
+            )
+          : sheet.rows;
+        return { sheet, comparison, filteredRows };
+      })
       .filter(
-        (p) =>
-          !q ||
-          p.nameEn.toLowerCase().includes(q) ||
-          p.nameTa.toLowerCase().includes(q) ||
-          p.area.toLowerCase().includes(q)
+        (
+          item
+        ): item is {
+          sheet: NonNullable<ReturnType<typeof computeEmployeeSupplySheet>>;
+          comparison: ReturnType<typeof computeEmployeeSupplySalesComparison>;
+          filteredRows: NonNullable<ReturnType<typeof computeEmployeeSupplySheet>>['rows'];
+        } => item !== null
       );
-  }, [db.parties, query]);
+  }, [db, effectivePubs, query, selectedDate]);
 
-  const supplyMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const s of db.supplies) {
-      if (s.date === selectedDate) map.set(`${s.partyId}::${s.publicationId}`, s.quantity);
-    }
-    return map;
-  }, [db.supplies, selectedDate]);
-
-  const returnMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const r of db.returns) {
-      if (r.date === selectedDate) map.set(`${r.partyId}::${r.publicationId}`, r.quantity);
-    }
-    return map;
-  }, [db.returns, selectedDate]);
-
-  const stock = useMemo(
+  const hasAnyDayEntries = useMemo(
     () =>
-      computeStockSummary(
-        selectedDate,
-        db.publications,
-        db.purchases,
-        db.supplies,
-        db.returns,
-        db.parties,
-        db.rateRules,
-        db.settings
-      ),
-    [selectedDate, db]
+      (db.employeeSupplies ?? []).some((s) => s.date === selectedDate) ||
+      (db.employeeReturns ?? []).some((r) => r.date === selectedDate),
+    [db.employeeReturns, db.employeeSupplies, selectedDate]
   );
 
-  const stockByPub = useMemo(
-    () => new Map(stock.rows.map((r) => [r.publication.id, r])),
-    [stock.rows]
-  );
-
-  const suggestions = useMemo(() => {
-    const needle = newName.trim().toLowerCase();
-    const activeNames = new Set(parties.map((p) => partyLabel(p).toLowerCase()));
-    return db.partyNameHistory
-      .filter((name) => !activeNames.has(name.trim().toLowerCase()))
-      .filter((name) => !needle || name.toLowerCase().includes(needle))
-      .slice(0, 8);
-  }, [db.partyNameHistory, newName, parties]);
-
-  // Flat row list: for each party -> row 2*i = Supplied, row 2*i+1 = Return
-  const totalGridRows = parties.length * 2;
-
-  const focusCell = (rowIdx: number, colIdx: number) => {
-    if (rowIdx < 0 || rowIdx >= totalGridRows || colIdx < 0 || colIdx >= pubs.length) return;
-    const party = parties[Math.floor(rowIdx / 2)];
-    const kind = rowIdx % 2 === 0 ? 'sup' : 'ret';
-    const el = cellRefs.current.get(`${kind}::${party.id}::${pubs[colIdx].id}`);
-    if (el) {
-      el.focus();
-      el.select();
+  const handleAddEmployee = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newEmployeeName.trim();
+    if (!cleanName) return;
+    const created = addEmployeeByName(cleanName, newEmployeeArea);
+    if (created) {
+      setNewEmployeeName('');
+      setNewEmployeeArea('');
+      notify(`Added employee "${created.name}" to Employees`, 'success');
     }
   };
 
-  const handleCellKeyDown = (
-    e: React.KeyboardEvent<HTMLInputElement>,
-    rowIdx: number,
-    colIdx: number
+  const handleCommitCell = (
+    pubId: string,
+    empId: string,
+    field: 'sup' | 'ret',
+    raw: string
   ) => {
-    switch (e.key) {
-      case 'ArrowRight':
-        e.preventDefault();
-        focusCell(rowIdx, colIdx + 1);
-        break;
-      case 'ArrowLeft':
-        e.preventDefault();
-        focusCell(rowIdx, colIdx - 1);
-        break;
-      case 'ArrowDown':
-      case 'Enter':
-        e.preventDefault();
-        if (rowIdx + 1 < totalGridRows) {
-          focusCell(rowIdx + 1, colIdx);
-        } else if (colIdx + 1 < pubs.length) {
-          focusCell(0, colIdx + 1);
-        }
-        break;
-      case 'ArrowUp':
-        e.preventDefault();
-        focusCell(rowIdx - 1, colIdx);
-        break;
-      case 'Escape':
-        (e.target as HTMLInputElement).blur();
-        break;
+    const cellKey = `${field}::${pubId}::${empId}`;
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      const res =
+        field === 'sup'
+          ? setEmployeeSupplyQty(selectedDate, empId, pubId, 0)
+          : setEmployeeReturnQty(selectedDate, empId, pubId, 0);
+      if (res.ok) {
+        setDrafts((d) => {
+          const next = { ...d };
+          delete next[cellKey];
+          return next;
+        });
+        setCellErrors((errs) => {
+          const next = { ...errs };
+          delete next[cellKey];
+          return next;
+        });
+      } else if (res.error) {
+        setCellErrors((errs) => ({ ...errs, [cellKey]: res.error! }));
+      }
+      return;
     }
-  };
 
-  const handleAddName = (nameToAdd: string) => {
-    const trimmed = nameToAdd.trim();
-    if (!trimmed) return;
-    addPartyByName(trimmed);
-    setNewName('');
-    setShowSuggestions(false);
-    notify(`Added "${trimmed}"`, 'success');
-  };
+    if (!/^\d+$/.test(trimmed)) {
+      setCellErrors((errs) => ({
+        ...errs,
+        [cellKey]: 'Enter a whole number >= 0.',
+      }));
+      return;
+    }
 
-  const handleDeleteParty = (partyId: string, label: string) => {
-    if (!isOwner) return;
-    if (!window.confirm(`Delete "${label}"?`)) return;
-    deleteParty(partyId);
-  };
+    const qty = Number(trimmed);
+    const res =
+      field === 'sup'
+        ? setEmployeeSupplyQty(selectedDate, empId, pubId, qty)
+        : setEmployeeReturnQty(selectedDate, empId, pubId, qty);
 
-  const handleRenameSubmit = (partyId: string) => {
-    if (!editNameValue.trim()) return;
-    renameParty(partyId, editNameValue);
-    setEditingPartyId(null);
-    setEditNameValue('');
+    if (res.ok) {
+      setDrafts((d) => {
+        const next = { ...d };
+        delete next[cellKey];
+        return next;
+      });
+      setCellErrors((errs) => {
+        const next = { ...errs };
+        delete next[cellKey];
+        return next;
+      });
+    } else if (res.error) {
+      setCellErrors((errs) => ({ ...errs, [cellKey]: res.error! }));
+    }
   };
 
   const handleClearDay = () => {
-    if (!window.confirm(`Clear all supplied and return entries for ${formatDateIN(selectedDate)}?`)) {
+    if (
+      !window.confirm(
+        `Clear all employee supplied and return entries for ${formatDateIN(selectedDate)}?`
+      )
+    ) {
       return;
     }
-    clearDaySupplies(selectedDate);
+    clearDayEmployeeSupplies(selectedDate);
   };
 
   return (
@@ -177,7 +182,7 @@ export const SupplySheetScreen: React.FC = () => {
         subtitle={STRINGS.supply.subtitle}
         actions={
           <>
-            {parties.length > 0 && (
+            {hasAnyDayEntries && (
               <Button variant="ghost" size="sm" onClick={handleClearDay}>
                 <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
                 {STRINGS.supply.clearDay}
@@ -191,7 +196,7 @@ export const SupplySheetScreen: React.FC = () => {
         }
       />
 
-      {/* Search & Keyboard Hint */}
+      {/* Search + Newspaper Filter */}
       <div className="no-print mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
@@ -199,377 +204,355 @@ export const SupplySheetScreen: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={STRINGS.search}
-            className="w-60 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] py-1.5 pl-9 pr-3 text-base text-[var(--ink-primary)]"
+            placeholder="Search employee or area..."
+            className="w-64 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] py-1.5 pl-9 pr-3 text-base text-[var(--ink-primary)]"
           />
         </div>
-        <span className="text-xs font-medium text-[var(--ink-muted)]">
-          {STRINGS.supply.keyboardHint}
-        </span>
+        <div className="flex flex-wrap gap-1.5">
+          <Button
+            size="sm"
+            variant={activePubTab === 'all' ? 'primary' : 'secondary'}
+            onClick={() => setActivePubTab('all')}
+          >
+            All Newspapers ({pubs.length})
+          </Button>
+          {pubs.map((p) => (
+            <Button
+              key={p.id}
+              size="sm"
+              variant={activePubTab === p.id ? 'primary' : 'secondary'}
+              onClick={() => setActivePubTab(p.id)}
+            >
+              {pubLabel(p)}
+            </Button>
+          ))}
+        </div>
       </div>
 
-      {/* Print Heading */}
+      {/* Add Employee Form (STRICTLY creates Employees, NEVER Customers!) */}
+      {isOwner && (
+        <Card className="no-print mb-4 border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3">
+          <form onSubmit={handleAddEmployee} className="flex flex-wrap items-center gap-2">
+            <UserCheck className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" />
+            <input
+              ref={addInputRef}
+              type="text"
+              value={newEmployeeName}
+              onChange={(e) => setNewEmployeeName(e.target.value)}
+              placeholder="+ Add new employee name..."
+              className="min-w-[200px] flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-base font-medium text-[var(--ink-primary)]"
+            />
+            <input
+              type="text"
+              value={newEmployeeArea}
+              onChange={(e) => setNewEmployeeArea(e.target.value)}
+              placeholder="Location / Area (optional)"
+              className="w-48 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm text-[var(--ink-primary)]"
+            />
+            <Button type="submit" variant="primary" size="sm">
+              <Plus className="h-4 w-4" />
+              Add Employee
+            </Button>
+          </form>
+        </Card>
+      )}
+
+      {/* Print Header */}
       <div className="print-only mb-3">
         <h2 className="text-lg font-bold">
-          {db.settings.agencyNameEn} — {STRINGS.supply.title} ({formatDateIN(selectedDate)})
+          {db.settings.agencyNameEn || STRINGS.appName} — {STRINGS.supply.title} (
+          {formatDateIN(selectedDate)})
         </h2>
       </div>
 
-      <Card className="print-surface overflow-hidden">
-        {/* Add Name Row with Autocomplete */}
-        <div className="no-print relative border-b border-[var(--border-ledger)] bg-[var(--accent-soft)]/70 p-3">
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleAddName(newName);
-            }}
-          >
-            <div className="relative min-w-[240px] flex-1">
-              <input
-                ref={addInputRef}
-                type="text"
-                value={newName}
-                onFocus={() => setShowSuggestions(true)}
-                onBlur={() => window.setTimeout(() => setShowSuggestions(false), 150)}
-                onChange={(e) => {
-                  setNewName(e.target.value);
-                  setShowSuggestions(true);
-                }}
-                placeholder="+ Add name (type or pick from previous names)..."
-                list="party-name-history"
-                className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-base font-medium text-[var(--ink-primary)] focus:border-[var(--accent-primary)]"
-              />
-              <datalist id="party-name-history">
-                {db.partyNameHistory.map((n) => (
-                  <option key={n} value={n} />
-                ))}
-              </datalist>
-              {showSuggestions && suggestions.length > 0 && (
-                <div className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-[var(--shadow-elevated)]">
-                  {suggestions.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        handleAddName(name);
-                      }}
-                      className="block w-full cursor-pointer px-3.5 py-2 text-left text-sm font-medium text-[var(--ink-primary)] hover:bg-[var(--accent-soft)]"
-                    >
-                      {name}
-                    </button>
-                  ))}
+      {pubs.length === 0 ? (
+        <EmptyState
+          title="No active newspapers configured"
+          description="Add newspapers on the Purchase or Setup screen to begin recording employee supplies."
+        />
+      ) : (
+        <div className="space-y-6">
+          {sheets.map(({ sheet, comparison, filteredRows }) => {
+            const diffTotal = comparison.totalDifferencePaise;
+            const diffTone =
+              diffTotal === 0 ? 'in' : diffTotal > 0 ? 'in' : 'due';
+
+            return (
+              <Card key={sheet.publication.id} className="print-surface overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3">
+                  <div>
+                    <h2 className="text-base font-bold text-[var(--ink-primary)]">
+                      {pubLabel(sheet.publication)}
+                    </h2>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      Selling Rate: <strong className="tabular-nums">{formatINR(sheet.ratePaise)}</strong> • Employees only
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="neutral">
+                      Net Supplied: {formatQty(sheet.netSuppliedBalanceQty)}
+                    </Badge>
+                    <Badge tone="primary">
+                      Fixed Sales: {formatINR(sheet.salesAmountPaise)}
+                    </Badge>
+                  </div>
                 </div>
-              )}
-            </div>
-            <Button type="submit" variant="primary" size="md">
-              <Plus className="h-4 w-4" />
-              {STRINGS.supply.addName}
-            </Button>
-          </form>
-        </div>
 
-        {parties.length === 0 ? (
-          <EmptyState
-            title="No parties added yet"
-            description="Start by adding your first party or line name above. Previously used names appear automatically."
-            actionLabel="+ Add name"
-            onAction={() => addInputRef.current?.focus()}
-          />
-        ) : (
-          <div className="max-h-[68vh] overflow-auto">
-            <table className="w-full border-collapse text-base">
-              <thead className="sticky top-0 z-20 border-b border-[var(--border-strong)] bg-[var(--bg-subtle)] text-sm font-bold text-[var(--ink-primary)]">
-                <tr>
-                  <th className="sticky left-0 z-30 min-w-[220px] border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-3 text-left">
-                    {STRINGS.supply.partyCol}
-                  </th>
-                  <th className="min-w-[84px] border-r border-[var(--border-ledger)] px-2 py-3 text-center">
-                    Row
-                  </th>
-                  {pubs.map((pub) => {
-                    const st = stockByPub.get(pub.id);
-                    return (
-                      <th
-                        key={pub.id}
-                        className="min-w-[80px] border-r border-[var(--border-ledger)] px-2 py-2.5 text-center"
-                      >
-                        <div className="truncate font-bold">{pubLabel(pub)}</div>
-                        <div className="tabular-nums mt-0.5 text-xs font-medium text-[var(--ink-muted)]">
-                          ₹{((st?.ratePaise ?? 0) / 100).toString()}
-                        </div>
-                      </th>
-                    );
-                  })}
-                  <th className="min-w-[92px] bg-[var(--bg-subtle)] px-3 py-3 text-right">
-                    {STRINGS.total} / {STRINGS.supply.netCol}
-                  </th>
-                </tr>
-              </thead>
+                {filteredRows.length === 0 ? (
+                  <EmptyState
+                    title="No employees found"
+                    description={
+                      isOwner
+                        ? 'Add an employee above using "+ Add Employee" (employees never overlap with customer records).'
+                        : 'Ask the Owner to add employees.'
+                    }
+                    actionLabel={isOwner ? 'Add Employee' : undefined}
+                    onAction={isOwner ? () => addInputRef.current?.focus() : undefined}
+                  />
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-sm">
+                      <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-app)] font-bold text-[var(--ink-secondary)]">
+                        <tr>
+                          <th className="px-4 py-2.5 text-left">Employee</th>
+                          <th className="w-28 px-3 py-2.5 text-right">Supplied</th>
+                          <th className="w-24 px-3 py-2.5 text-right">Sales</th>
+                          <th className="w-28 px-3 py-2.5 text-right">Return</th>
+                          <th className="w-40 px-3 py-2.5 text-right">Sales Amount (₹)</th>
+                          <th className="w-40 px-4 py-2.5 text-right">Fixed Sales Amount (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
+                        {filteredRows.map((row) => {
+                          const emp = row.employee;
+                          const supKey = `sup::${sheet.publication.id}::${emp.id}`;
+                          const retKey = `ret::${sheet.publication.id}::${emp.id}`;
+                          const salesKey = `sales::${sheet.publication.id}::${emp.id}`;
 
-              <tbody>
-                {parties.map((party, pIdx) => {
-                  const supRowIdx = pIdx * 2;
-                  const retRowIdx = pIdx * 2 + 1;
-                  const label = partyLabel(party);
+                          const supVal =
+                            supKey in drafts
+                              ? drafts[supKey]
+                              : row.suppliedQty === 0
+                                ? ''
+                                : String(row.suppliedQty);
+                          const retVal =
+                            retKey in drafts
+                              ? drafts[retKey]
+                              : row.returnQty === 0
+                                ? ''
+                                : String(row.returnQty);
 
-                  const partySupplied = pubs.reduce(
-                    (s, pub) => s + (supplyMap.get(`${party.id}::${pub.id}`) ?? 0),
-                    0
-                  );
-                  const partyReturns = pubs.reduce(
-                    (s, pub) => s + (returnMap.get(`${party.id}::${pub.id}`) ?? 0),
-                    0
-                  );
-                  const partyNet = partySupplied - partyReturns;
+                          const supErr = cellErrors[supKey];
+                          const retErr = cellErrors[retKey];
+                          const cmp = comparison.byEmployeeId[emp.id];
+                          const actualPaise = cmp?.actualSalesAmountPaise ?? 0;
+                          const fixedPaise =
+                            cmp?.fixedSalesAmountPaise ??
+                            lineTotalPaise(row.salesQty, sheet.ratePaise);
+                          const diffPaise = cmp?.differencePaise ?? -fixedPaise;
 
-                  return (
-                    <React.Fragment key={party.id}>
-                      {/* Supplied Row */}
-                      <tr className="border-t border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--accent-soft)]/35">
-                        <td
-                          rowSpan={2}
-                          className="sticky left-0 z-10 border-r border-[var(--border-ledger)] bg-[var(--bg-surface)] px-3 py-2 align-middle"
-                        >
-                          {editingPartyId === party.id ? (
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editNameValue}
-                                onChange={(e) => setEditNameValue(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleRenameSubmit(party.id);
-                                  if (e.key === 'Escape') setEditingPartyId(null);
-                                }}
-                                className="w-full rounded border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-1 text-sm font-semibold text-[var(--ink-primary)]"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleRenameSubmit(party.id)}
-                                className="cursor-pointer rounded p-1 text-[var(--accent-in)] hover:bg-[var(--accent-in-soft)]"
-                                aria-label="Save name"
-                              >
-                                <Check className="h-4 w-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingPartyId(null)}
-                                className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
-                                aria-label="Cancel rename"
-                              >
-                                <X className="h-4 w-4" />
-                              </button>
-                            </div>
-                          ) : (
-                            <div>
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-base font-bold text-[var(--ink-primary)]">
-                                  {label}
-                                </span>
-                                <div className="no-print flex shrink-0 items-center gap-0.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingPartyId(party.id);
-                                      setEditNameValue(label);
-                                    }}
-                                    title="Rename"
-                                    aria-label={`Rename ${label}`}
-                                    className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent-in)]"
-                                  >
-                                    <Pencil className="h-3.5 w-3.5" />
-                                  </button>
-                                  {isOwner && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteParty(party.id, label)}
-                                      title="Delete"
-                                      aria-label={`Delete ${label}`}
-                                      className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--accent-due-soft)] hover:text-[var(--accent-due)]"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
+                          const actualDisplay =
+                            salesKey in salesDrafts
+                              ? salesDrafts[salesKey]
+                              : actualPaise === 0
+                                ? ''
+                                : paiseToRupeesInput(actualPaise);
+
+                          return (
+                            <tr key={emp.id} className="hover:bg-[var(--bg-app)]">
+                              <td className="px-4 py-2">
+                                <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
+                                  <span>{emp.name}</span>
+                                  {!emp.active && <Badge tone="amber">Inactive</Badge>}
                                 </div>
-                              </div>
-                              <div className="mt-1">
-                                <Badge tone="in">Net: {formatQty(partyNet)}</Badge>
-                              </div>
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="border-r border-[var(--border-ledger)] px-2 py-1.5 text-center text-xs font-bold uppercase tracking-wide text-[var(--accent-in)]">
-                          {STRINGS.supply.suppliedCol}
-                        </td>
-
-                        {pubs.map((pub, cIdx) => {
-                          const key = `sup::${party.id}::${pub.id}`;
-                          const val = supplyMap.get(`${party.id}::${pub.id}`) ?? 0;
-                          return (
-                            <td
-                              key={pub.id}
-                              className="border-r border-[var(--border-ledger)] p-1 text-center"
-                            >
-                              <input
-                                ref={(el) => {
-                                  cellRefs.current.set(key, el);
-                                }}
-                                type="number"
-                                min={0}
-                                step={1}
-                                value={val === 0 ? '' : val}
-                                placeholder="0"
-                                aria-label={`${label} ${pubLabel(pub)} supplied`}
-                                onFocus={(e) => e.target.select()}
-                                onKeyDown={(e) => handleCellKeyDown(e, supRowIdx, cIdx)}
-                                onChange={(e) =>
-                                  setSupplyQty(
-                                    selectedDate,
-                                    party.id,
-                                    pub.id,
-                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
-                                  )
-                                }
-                                className="tabular-nums no-print w-full min-w-[58px] rounded-md border border-transparent bg-transparent px-1.5 py-1.5 text-right text-base font-bold text-[var(--ink-primary)] focus:border-[var(--accent-primary)] focus:bg-[var(--accent-soft)]"
-                              />
-                              <span className="print-only tabular-nums text-xs">
-                                {val > 0 ? formatQty(val) : ''}
-                              </span>
-                            </td>
+                                {emp.area && (
+                                  <div className="text-xs text-[var(--ink-muted)]">{emp.area}</div>
+                                )}
+                              </td>
+                              <td className="px-3 py-1.5 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={1}
+                                  value={supVal}
+                                  placeholder="0"
+                                  aria-label={`${emp.name} ${pubLabel(sheet.publication)} Supplied`}
+                                  onChange={(e) => {
+                                    const next = e.target.value;
+                                    setDrafts((d) => ({ ...d, [supKey]: next }));
+                                    handleCommitCell(sheet.publication.id, emp.id, 'sup', next);
+                                  }}
+                                  className={`tabular-nums no-print w-24 rounded-md border px-2 py-1 text-right text-base font-bold ${
+                                    supErr
+                                      ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)]'
+                                      : 'border-[var(--border-strong)] bg-[var(--bg-elevated)]'
+                                  }`}
+                                />
+                                <span className="print-only tabular-nums font-semibold">
+                                  {formatQty(row.suppliedQty)}
+                                </span>
+                                {supErr && (
+                                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--accent-due)]">
+                                    {supErr}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right font-bold text-[var(--accent-primary)]">
+                                {formatQty(row.salesQty)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={row.suppliedQty}
+                                  step={1}
+                                  value={retVal}
+                                  placeholder="0"
+                                  aria-label={`${emp.name} ${pubLabel(sheet.publication)} Return`}
+                                  onChange={(e) => {
+                                    const next = e.target.value;
+                                    setDrafts((d) => ({ ...d, [retKey]: next }));
+                                    handleCommitCell(sheet.publication.id, emp.id, 'ret', next);
+                                  }}
+                                  className={`tabular-nums no-print w-24 rounded-md border px-2 py-1 text-right text-base font-bold ${
+                                    retErr
+                                      ? 'border-[var(--accent-due)] bg-[var(--accent-due-soft)] text-[var(--accent-due)]'
+                                      : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--accent-due)]'
+                                  }`}
+                                />
+                                <span className="print-only tabular-nums text-[var(--accent-due)]">
+                                  {formatQty(row.returnQty)}
+                                </span>
+                                {retErr && (
+                                  <div className="mt-0.5 text-[11px] font-semibold text-[var(--accent-due)]">
+                                    {retErr}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-3 py-1.5 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={actualDisplay}
+                                  placeholder="0"
+                                  aria-label={`${emp.name} ${pubLabel(sheet.publication)} Sales Amount`}
+                                  onChange={(e) => {
+                                    const raw = e.target.value;
+                                    setSalesDrafts((d) => ({ ...d, [salesKey]: raw }));
+                                    const paise = rupeesToPaise(raw);
+                                    setEmployeeActualSales(
+                                      selectedDate,
+                                      emp.id,
+                                      sheet.publication.id,
+                                      paise
+                                    );
+                                  }}
+                                  className="tabular-nums no-print w-32 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-right text-sm font-bold text-[var(--ink-primary)]"
+                                />
+                                <span className="print-only tabular-nums">
+                                  {formatINR(actualPaise)}
+                                </span>
+                              </td>
+                              <td className="tabular-nums px-4 py-2 text-right">
+                                <div className="font-bold text-[var(--ink-primary)]">
+                                  {formatINR(fixedPaise)}
+                                </div>
+                                {(fixedPaise > 0 || actualPaise > 0) && (
+                                  <div
+                                    className={`text-[11px] font-semibold ${
+                                      diffPaise === 0
+                                        ? 'text-[var(--accent-in)]'
+                                        : diffPaise > 0
+                                          ? 'text-[var(--accent-in)]'
+                                          : 'text-[var(--accent-due)]'
+                                    }`}
+                                  >
+                                    {diffPaise === 0
+                                      ? 'Matched'
+                                      : diffPaise > 0
+                                        ? `+${formatINR(diffPaise)}`
+                                        : `−${formatINR(-diffPaise)}`}
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
                           );
                         })}
+                      </tbody>
 
-                        <td className="tabular-nums bg-[var(--bg-subtle)] px-3 py-1.5 text-right font-bold text-[var(--ink-primary)]">
-                          {formatQty(partySupplied)}
-                        </td>
-                      </tr>
-
-                      {/* Return Row (directly below Supplied; clamped <= Supplied) */}
-                      <tr className="border-t border-dashed border-[var(--border-ledger)] bg-[var(--bg-app)]/70 hover:bg-[var(--accent-due-soft)]/40">
-                        <td className="border-r border-[var(--border-ledger)] px-2 py-1 text-center text-xs font-semibold uppercase tracking-wide text-[var(--accent-due)]">
-                          {STRINGS.supply.returnCol}
-                        </td>
-
-                        {pubs.map((pub, cIdx) => {
-                          const key = `ret::${party.id}::${pub.id}`;
-                          const supVal = supplyMap.get(`${party.id}::${pub.id}`) ?? 0;
-                          const retVal = returnMap.get(`${party.id}::${pub.id}`) ?? 0;
-                          return (
-                            <td
-                              key={pub.id}
-                              className="border-r border-[var(--border-ledger)] p-1 text-center"
-                            >
-                              <input
-                                ref={(el) => {
-                                  cellRefs.current.set(key, el);
-                                }}
-                                type="number"
-                                min={0}
-                                max={supVal}
-                                step={1}
-                                disabled={supVal === 0 && retVal === 0}
-                                value={retVal === 0 ? '' : retVal}
-                                placeholder="·"
-                                aria-label={`${label} ${pubLabel(pub)} return`}
-                                onFocus={(e) => e.target.select()}
-                                onKeyDown={(e) => handleCellKeyDown(e, retRowIdx, cIdx)}
-                                onChange={(e) =>
-                                  setReturnQty(
-                                    selectedDate,
-                                    party.id,
-                                    pub.id,
-                                    e.target.value === '' ? 0 : parseInt(e.target.value, 10) || 0
-                                  )
-                                }
-                                className="tabular-nums no-print w-full min-w-[58px] rounded-md border border-transparent bg-transparent px-1.5 py-1 text-right text-sm font-semibold text-[var(--accent-due)] focus:border-[var(--accent-due)] focus:bg-[var(--accent-due-soft)] disabled:cursor-not-allowed disabled:opacity-40"
-                              />
-                              <span className="print-only tabular-nums text-xs text-[var(--accent-due)]">
-                                {retVal > 0 ? formatQty(retVal) : ''}
-                              </span>
-                            </td>
-                          );
-                        })}
-
-                        <td className="tabular-nums bg-[var(--bg-subtle)] px-3 py-1 text-right text-sm font-bold text-[var(--accent-due)]">
-                          {partyReturns > 0 ? `−${formatQty(partyReturns)}` : '0'}
-                        </td>
-                      </tr>
-                    </React.Fragment>
-                  );
-                })}
-              </tbody>
-
-              {/* Sticky Totals Footer */}
-              <tfoot className="sticky bottom-0 z-20 border-t-2 border-[var(--border-strong)] text-sm font-bold">
-                <tr className="bg-[var(--status-paid-bg)] text-[var(--status-paid-ink)]">
-                  <td
-                    colSpan={2}
-                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--status-paid-bg)] px-3 py-2"
-                  >
-                    Supplied Total
-                  </td>
-                  {pubs.map((pub) => (
-                    <td
-                      key={pub.id}
-                      className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-right"
-                    >
-                      {formatQty(stockByPub.get(pub.id)?.suppliedQty ?? 0)}
-                    </td>
-                  ))}
-                  <td className="tabular-nums px-3 py-2 text-right">
-                    {formatQty(stock.totalSuppliedQty)}
-                  </td>
-                </tr>
-                <tr className="border-t border-[var(--border-ledger)] bg-[var(--status-due-bg)] text-[var(--status-due-ink)]">
-                  <td
-                    colSpan={2}
-                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--status-due-bg)] px-3 py-1.5"
-                  >
-                    Return Total
-                  </td>
-                  {pubs.map((pub) => (
-                    <td
-                      key={pub.id}
-                      className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-1.5 text-right"
-                    >
-                      {formatQty(stockByPub.get(pub.id)?.returnsQty ?? 0)}
-                    </td>
-                  ))}
-                  <td className="tabular-nums px-3 py-1.5 text-right">
-                    {formatQty(stock.totalReturnsQty)}
-                  </td>
-                </tr>
-                <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
-                  <td
-                    colSpan={2}
-                    className="sticky left-0 z-30 border-r border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-2"
-                  >
-                    Net Supplied / Balance
-                  </td>
-                  {pubs.map((pub) => {
-                    const row = stockByPub.get(pub.id);
-                    const net = (row?.suppliedQty ?? 0) - (row?.returnsQty ?? 0);
-                    return (
-                      <td
-                        key={pub.id}
-                        className="tabular-nums border-r border-[var(--border-ledger)] px-2 py-2 text-right"
-                      >
-                        {formatQty(net)}
-                      </td>
-                    );
-                  })}
-                  <td className="tabular-nums px-3 py-2 text-right text-[var(--status-paid-ink)]">
-                    {formatQty(stock.totalSuppliedQty - stock.totalReturnsQty)}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        )}
-      </Card>
+                      {/* Bottom Summary Rows: Phase 4 + Sales Amount / Fixed Sales Amount Comparison */}
+                      <tfoot className="border-t-2 border-[var(--border-strong)] text-sm font-bold">
+                        <tr className="bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                          <td colSpan={4} className="px-4 py-2">
+                            {STRINGS.supply.totalEmployeesRow}
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2 text-right text-[var(--ink-primary)]">
+                            {formatQty(sheet.totalEmployees)}
+                          </td>
+                        </tr>
+                        <tr className="border-t border-[var(--border-ledger)] bg-[var(--status-paid-bg)] text-[var(--status-paid-ink)]">
+                          <td colSpan={4} className="px-4 py-2">
+                            {STRINGS.supply.totalSuppliedRow}
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2 text-right">
+                            {formatQty(sheet.totalSuppliedQty)}
+                          </td>
+                        </tr>
+                        <tr className="border-t border-[var(--border-ledger)] bg-[var(--status-due-bg)] text-[var(--status-due-ink)]">
+                          <td colSpan={4} className="px-4 py-2">
+                            {STRINGS.supply.totalReturnRow}
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2 text-right">
+                            {formatQty(sheet.totalReturnQty)}
+                          </td>
+                        </tr>
+                        <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                          <td colSpan={4} className="px-4 py-2">
+                            {STRINGS.supply.netBalanceRow}
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2 text-right">
+                            {formatQty(sheet.netSuppliedBalanceQty)}
+                          </td>
+                        </tr>
+                        <tr className="border-t border-[var(--border-ledger)] bg-[var(--bg-surface)] text-[var(--ink-primary)]">
+                          <td colSpan={4} className="px-4 py-2">
+                            {STRINGS.supply.salesAmountRow}{' '}
+                            <span className="text-xs font-normal text-[var(--ink-muted)]">
+                              (Actual cash handed over by employees)
+                            </span>
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2 text-right">
+                            <span>{formatINR(comparison.totalActualSalesPaise)}</span>
+                            <Badge tone={diffTone} className="ml-2">
+                              {diffTotal === 0
+                                ? 'Matched'
+                                : diffTotal > 0
+                                  ? `+${formatINR(diffTotal)} Surplus`
+                                  : `−${formatINR(-diffTotal)} Shortfall`}
+                            </Badge>
+                          </td>
+                        </tr>
+                        <tr className="border-t border-[var(--border-ledger)] bg-[var(--accent-soft)] text-[var(--accent-primary)]">
+                          <td colSpan={4} className="px-4 py-2.5">
+                            {STRINGS.supply.fixedSalesAmountRow}{' '}
+                            <span className="text-xs font-normal text-[var(--ink-secondary)]">
+                              (Expected: Net Supplied Balance × Rate — display comparison only)
+                            </span>
+                          </td>
+                          <td colSpan={2} className="tabular-nums px-4 py-2.5 text-right">
+                            {formatINR(sheet.salesAmountPaise)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

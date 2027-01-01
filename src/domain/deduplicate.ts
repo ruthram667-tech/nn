@@ -5,17 +5,23 @@ import type {
   BackupSnapshot,
   CashBookEntry,
   CashBookHead,
+  CommissionParty,
   Employee,
   EmployeeReturnEntry,
+  EmployeeSalesEntry,
   EmployeeSupplyEntry,
   ExtraItem,
   LedgerDatabase,
+  MonthlyBillRecord,
   Party,
+  PartyBulkSupplyEntry,
+  PartyPaymentEntry,
   PaymentEntry,
   Publication,
   PurchaseEntry,
   RateRule,
   ReturnEntry,
+  ReturnLogEntry,
   SalaryAdvance,
   SkippedDeliveryEntry,
   SupplyEntry,
@@ -28,10 +34,16 @@ export interface DedupeStats {
   employees: number;
   employeeSupplies: number;
   employeeReturns: number;
+  employeeSalesLogs: number;
   attendance: number;
   salaryAdvances: number;
   extras: number;
   parties: number;
+  commissionParties: number;
+  partySupplies: number;
+  partyPayments: number;
+  returnLogs: number;
+  monthlyBills: number;
   skippedDeliveries: number;
   purchases: number;
   supplies: number;
@@ -383,7 +395,8 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
   let cashRemoved = 0;
   for (const raw of input.cashEntries) {
     const c: CashBookEntry = { ...raw, headId: mapHead(raw.headId) };
-    const key = `${c.date}|${c.type}|${c.headId}|${c.amountPaise}|${norm(c.description)}`;
+    const headKey = norm(c.headName ?? c.headId);
+    const key = `${c.date}|${c.type}|${headKey}|${c.amountPaise}|${norm(c.description)}`;
     const dupLinked = c.linkedPaymentId ? cashLinkedPayments.has(c.linkedPaymentId) : false;
     if (cashIds.has(c.id) || dupLinked || cashKeys.has(key)) {
       cashRemoved += 1;
@@ -451,6 +464,135 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
   }
   const skippedDeliveries = [...skipByKey.values()];
 
+  // 9d. Employee Sales Logs (unique by date + employeeId + publicationId)
+  const empSalesByKey = new Map<string, EmployeeSalesEntry>();
+  let empSalesRemoved = 0;
+  for (const raw of input.employeeSalesLogs ?? []) {
+    const s: EmployeeSalesEntry = {
+      ...raw,
+      employeeId: mapEmp(raw.employeeId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${s.date}|${s.employeeId}|${s.publicationId}`;
+    const existing = empSalesByKey.get(key);
+    if (!existing) empSalesByKey.set(key, s);
+    else {
+      empSalesRemoved += 1;
+      if (newestTimestamp(s.updatedAt, existing.updatedAt)) empSalesByKey.set(key, s);
+    }
+  }
+  const employeeSalesLogs = [...empSalesByKey.values()];
+
+  // 9e. Commission Parties (bulk buyers; unique by id and normalized name)
+  const commPartyIds = new Set<string>();
+  const commPartyKeyToId = new Map<string, string>();
+  const commPartyIdMap = new Map<string, string>();
+  const commissionParties: CommissionParty[] = [];
+  let commPartyRemoved = 0;
+  for (const raw of input.commissionParties ?? []) {
+    const mappedDefaultQty: Record<string, number> = {};
+    for (const [pubId, qty] of Object.entries(raw.defaultQty ?? {})) {
+      if (qty > 0) mappedDefaultQty[mapPub(pubId)] = (mappedDefaultQty[mapPub(pubId)] ?? 0) + qty;
+    }
+    const p: CommissionParty = { ...raw, defaultQty: mappedDefaultQty };
+    if (commPartyIds.has(p.id)) {
+      commPartyRemoved += 1;
+      continue;
+    }
+    const key = norm(p.name);
+    const existingId = commPartyKeyToId.get(key);
+    if (existingId && key) {
+      commPartyIdMap.set(p.id, existingId);
+      commPartyRemoved += 1;
+      continue;
+    }
+    commPartyIds.add(p.id);
+    if (key) commPartyKeyToId.set(key, p.id);
+    commPartyIdMap.set(p.id, p.id);
+    commissionParties.push(p);
+  }
+  const mapCommParty = (id: string) => commPartyIdMap.get(id) ?? id;
+
+  // 9f. Party Bulk Supplies (unique by date + partyId + publicationId)
+  const partySupByKey = new Map<string, PartyBulkSupplyEntry>();
+  let partySupRemoved = 0;
+  for (const raw of input.partySupplies ?? []) {
+    const s: PartyBulkSupplyEntry = {
+      ...raw,
+      partyId: mapCommParty(raw.partyId),
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${s.date}|${s.partyId}|${s.publicationId}`;
+    const existing = partySupByKey.get(key);
+    if (!existing) partySupByKey.set(key, s);
+    else {
+      partySupRemoved += 1;
+      if (newestTimestamp(s.updatedAt, existing.updatedAt)) partySupByKey.set(key, s);
+    }
+  }
+  const partySupplies = [...partySupByKey.values()].filter((s) => s.quantity > 0);
+
+  // 9g. Party Payments (unique by id and date + partyId + amountPaise + mode + note)
+  const partyPayIds = new Set<string>();
+  const partyPayKeys = new Set<string>();
+  const partyPayments: PartyPaymentEntry[] = [];
+  let partyPayRemoved = 0;
+  for (const raw of input.partyPayments ?? []) {
+    const pay: PartyPaymentEntry = { ...raw, partyId: mapCommParty(raw.partyId) };
+    const key = `${pay.date}|${pay.partyId}|${pay.amountPaise}|${pay.mode}|${norm(pay.note)}`;
+    if (partyPayIds.has(pay.id) || partyPayKeys.has(key)) {
+      partyPayRemoved += 1;
+      continue;
+    }
+    partyPayIds.add(pay.id);
+    partyPayKeys.add(key);
+    partyPayments.push(pay);
+  }
+
+  // 9h. Standalone Return Logs (unique by date + sourceType + sourceId + publicationId)
+  const retLogByKey = new Map<string, ReturnLogEntry>();
+  let retLogRemoved = 0;
+  for (const raw of input.returnLogs ?? []) {
+    const mappedSourceId =
+      raw.sourceType === 'party' ? mapCommParty(raw.sourceId) : mapEmp(raw.sourceId);
+    const r: ReturnLogEntry = {
+      ...raw,
+      sourceId: mappedSourceId,
+      publicationId: mapPub(raw.publicationId),
+    };
+    const key = `${r.date}|${r.sourceType}|${r.sourceId}|${r.publicationId}`;
+    const existing = retLogByKey.get(key);
+    if (!existing) retLogByKey.set(key, r);
+    else {
+      retLogRemoved += 1;
+      if (newestTimestamp(r.updatedAt, existing.updatedAt)) retLogByKey.set(key, r);
+    }
+  }
+  const returnLogs = [...retLogByKey.values()].filter((r) => r.quantity > 0);
+
+  // 9i. Monthly Bills (unique by monthISO + customerId)
+  const billByKey = new Map<string, MonthlyBillRecord>();
+  let billRemoved = 0;
+  for (const raw of input.monthlyBills ?? []) {
+    const b: MonthlyBillRecord = {
+      ...raw,
+      customerId: mapParty(raw.customerId),
+      assignedEmployeeId: raw.assignedEmployeeId ? mapEmp(raw.assignedEmployeeId) : undefined,
+      items: (raw.items ?? []).map((item) => ({
+        ...item,
+        publicationId: mapPub(item.publicationId),
+      })),
+    };
+    const key = `${b.monthISO}|${b.customerId}`;
+    const existing = billByKey.get(key);
+    if (!existing) billByKey.set(key, b);
+    else {
+      billRemoved += 1;
+      if (newestTimestamp(b.updatedAt, existing.updatedAt)) billByKey.set(key, b);
+    }
+  }
+  const monthlyBills = [...billByKey.values()];
+
   // 10. Audit Logs (unique by id + collapse duplicate adjacent identical action/entity/summary)
   const seenAuditIds = new Set<string>();
   const auditLogs: AuditLogEntry[] = [];
@@ -483,10 +625,16 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
     employees: empRemoved,
     employeeSupplies: empSupRemoved,
     employeeReturns: empRetRemoved,
+    employeeSalesLogs: empSalesRemoved,
     attendance: attRemoved,
     salaryAdvances: advRemoved,
     extras: extraRemoved,
     parties: partyRemoved,
+    commissionParties: commPartyRemoved,
+    partySupplies: partySupRemoved,
+    partyPayments: partyPayRemoved,
+    returnLogs: retLogRemoved,
+    monthlyBills: billRemoved,
     skippedDeliveries: skipRemoved,
     purchases: purchaseRemoved,
     supplies: supplyRemoved,
@@ -521,23 +669,29 @@ export function deduplicateDatabase(input: LedgerDatabase): DedupeResult {
         employees,
         employeeSupplies,
         employeeReturns,
+        employeeSalesLogs,
         attendance,
         salaryAdvances,
         extras,
         parties,
         partyNameHistory,
+        commissionParties,
+        partySupplies,
+        partyPayments,
+        returnLogs,
+        monthlyBills,
         skippedDeliveries,
         purchases,
-      supplies,
-      returns,
-      payments,
-      cashHeads,
-      cashEntries,
-      auditLogs,
-    },
-    stats,
-    totalRemoved,
-  };
+        supplies,
+        returns,
+        payments,
+        cashHeads,
+        cashEntries,
+        auditLogs,
+      },
+      stats,
+      totalRemoved,
+    };
 }
 
 /** Fingerprint snapshot contents (ignoring volatile audit log timestamps/updatedAt) to remove identical backups. */
@@ -549,10 +703,16 @@ function snapshotContentKey(data: LedgerDatabase): string {
     employees: data.employees,
     employeeSupplies: data.employeeSupplies,
     employeeReturns: data.employeeReturns,
+    employeeSalesLogs: data.employeeSalesLogs ?? [],
     attendance: data.attendance,
     salaryAdvances: data.salaryAdvances,
     extras: data.extras,
     parties: data.parties,
+    commissionParties: data.commissionParties ?? [],
+    partySupplies: data.partySupplies ?? [],
+    partyPayments: data.partyPayments ?? [],
+    returnLogs: data.returnLogs ?? [],
+    monthlyBills: data.monthlyBills ?? [],
     skippedDeliveries: data.skippedDeliveries,
     purchases: data.purchases,
     supplies: data.supplies,

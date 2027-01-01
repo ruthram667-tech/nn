@@ -6,10 +6,16 @@ export type SyncTableName =
   | 'employees'
   | 'employeeSupplies'
   | 'employeeReturns'
+  | 'employeeSalesLogs'
   | 'attendance'
   | 'salaryAdvances'
   | 'extras'
   | 'parties'
+  | 'commissionParties'
+  | 'partySupplies'
+  | 'partyPayments'
+  | 'returnLogs'
+  | 'monthlyBills'
   | 'skippedDeliveries'
   | 'purchases'
   | 'supplies'
@@ -26,10 +32,16 @@ export const SYNCABLE_COLLECTION_TABLES = [
   'employees',
   'employeeSupplies',
   'employeeReturns',
+  'employeeSalesLogs',
   'attendance',
   'salaryAdvances',
   'extras',
   'parties',
+  'commissionParties',
+  'partySupplies',
+  'partyPayments',
+  'returnLogs',
+  'monthlyBills',
   'skippedDeliveries',
   'purchases',
   'supplies',
@@ -41,6 +53,7 @@ export const SYNCABLE_COLLECTION_TABLES = [
 
 export const MASTER_TABLES: ReadonlySet<string> = new Set([
   'parties',
+  'commissionParties',
   'rateRules',
   'publications',
   'employees',
@@ -50,12 +63,17 @@ export const DAILY_OP_TABLES: ReadonlySet<string> = new Set([
   'purchases',
   'employeeSupplies',
   'employeeReturns',
+  'employeeSalesLogs',
+  'partySupplies',
+  'returnLogs',
   'skippedDeliveries',
   'attendance',
 ]);
 
 export const FINANCIAL_TABLES: ReadonlySet<string> = new Set([
   'payments',
+  'partyPayments',
+  'monthlyBills',
   'cashEntries',
   'extras',
   'salaryAdvances',
@@ -69,13 +87,16 @@ export const OWNER_ONLY_SYNC_TABLES: ReadonlySet<string> = new Set([
   'auditLogs',
 ]);
 
-/** Conflict columns matching partial unique natural keys in 001_schema.sql. */
+/** Conflict columns matching partial unique natural keys in 001_schema.sql / 003_v6_modules.sql. */
 export const NATURAL_CONFLICT_COLUMNS: Readonly<Record<string, string>> = {
   rate_rules: 'agency_id,publication_id,effective_from,weekday',
   purchases: 'agency_id,date,publication_id',
   employee_supplies: 'agency_id,date,employee_id,publication_id',
   employee_returns: 'agency_id,date,employee_id,publication_id',
+  employee_sales_logs: 'agency_id,date,employee_id,publication_id',
   attendance: 'agency_id,date,employee_id',
+  party_supplies: 'agency_id,date,party_id,publication_id',
+  return_logs: 'agency_id,date,source_type,source_id,publication_id',
   supplies: 'agency_id,date,party_id,publication_id',
   returns: 'agency_id,date,party_id,publication_id',
 };
@@ -86,10 +107,16 @@ const LOCAL_TO_REMOTE_TABLE: Readonly<Record<string, string>> = {
   employees: 'employees',
   employeeSupplies: 'employee_supplies',
   employeeReturns: 'employee_returns',
+  employeeSalesLogs: 'employee_sales_logs',
   attendance: 'attendance',
   salaryAdvances: 'salary_advances',
   extras: 'extras',
   parties: 'parties',
+  commissionParties: 'commission_parties',
+  partySupplies: 'party_supplies',
+  partyPayments: 'party_payments',
+  returnLogs: 'return_logs',
+  monthlyBills: 'monthly_bills',
   skippedDeliveries: 'skipped_deliveries',
   purchases: 'purchases',
   supplies: 'supplies',
@@ -208,6 +235,15 @@ export function toRemoteRow(
         publication_id: String(localRow.publicationId),
         quantity: toInt(localRow.quantity, 0),
       };
+    case 'employeeSalesLogs':
+      return {
+        ...base,
+        date: String(localRow.date),
+        employee_id: String(localRow.employeeId),
+        publication_id: String(localRow.publicationId),
+        actual_sales_paise: toInt(localRow.actualSalesPaise, 0),
+        note: toNullableStr(localRow.note),
+      };
     case 'attendance':
       return {
         ...base,
@@ -248,6 +284,7 @@ export function toRemoteRow(
         phone: String(localRow.phone ?? ''),
         area: String(localRow.area ?? ''),
         assigned_employee_id: toNullableStr(localRow.assignedEmployeeId),
+        billing_type: String(localRow.billingType ?? 'monthly'),
         is_home: Boolean(localRow.isHome ?? false),
         is_individual_house: Boolean(localRow.isIndividualHouse ?? true),
         commission_bps: toInt(localRow.commissionBps, 0),
@@ -262,6 +299,81 @@ export function toRemoteRow(
         sort_order: toInt(localRow.sortOrder, 0),
         active: Boolean(localRow.active ?? true),
         is_demo_sample: Boolean(localRow.isDemoSample ?? false),
+      };
+    case 'commissionParties':
+      return {
+        ...base,
+        name: String(localRow.name ?? ''),
+        phone: String(localRow.phone ?? ''),
+        location: String(localRow.location ?? ''),
+        commission_bps: toInt(localRow.commissionBps, 0),
+        opening_balance_paise: toInt(localRow.openingBalancePaise, 0),
+        opening_balance_date: String(localRow.openingBalanceDate ?? ''),
+        default_qty:
+          localRow.defaultQty && typeof localRow.defaultQty === 'object' ? localRow.defaultQty : {},
+        active: Boolean(localRow.active ?? true),
+        notes: toNullableStr(localRow.notes),
+      };
+    case 'partySupplies':
+      return {
+        ...base,
+        date: String(localRow.date),
+        party_id: String(localRow.partyId),
+        publication_id: String(localRow.publicationId),
+        quantity: toInt(localRow.quantity, 0),
+      };
+    case 'partyPayments':
+      return {
+        ...base,
+        date: String(localRow.date),
+        party_id: String(localRow.partyId),
+        amount_paise: toInt(localRow.amountPaise, 0),
+        mode: String(localRow.mode ?? 'cash'),
+        note: toNullableStr(localRow.note),
+        created_at:
+          typeof localRow.createdAt === 'string' && localRow.createdAt
+            ? localRow.createdAt
+            : new Date().toISOString(),
+      };
+    case 'returnLogs':
+      return {
+        ...base,
+        date: String(localRow.date),
+        source_type: String(localRow.sourceType ?? 'employee'),
+        source_id: String(localRow.sourceId),
+        publication_id: String(localRow.publicationId),
+        quantity: toInt(localRow.quantity, 0),
+        notes: toNullableStr(localRow.notes),
+      };
+    case 'monthlyBills':
+      return {
+        ...base,
+        month_iso: String(localRow.monthISO),
+        customer_id: String(localRow.customerId),
+        customer_name: String(localRow.customerName ?? ''),
+        location: String(localRow.location ?? ''),
+        billing_type: String(localRow.billingType ?? 'monthly'),
+        assigned_employee_id: toNullableStr(localRow.assignedEmployeeId),
+        assigned_employee_name: toNullableStr(localRow.assignedEmployeeName),
+        days_in_month: toInt(localRow.daysInMonth, 30),
+        items_json: Array.isArray(localRow.items) ? localRow.items : [],
+        paper_cost_paise: toInt(localRow.paperCostPaise, 0),
+        paper_total_paise: toInt(localRow.paperTotalPaise, 0),
+        service_charge_paise: toInt(localRow.serviceChargePaise, 0),
+        current_month_charge_paise: toInt(localRow.currentMonthChargePaise, 0),
+        previous_unpaid_carry_over_paise: toInt(localRow.previousUnpaidCarryOverPaise, 0),
+        rolled_over_from_bill_id: toNullableStr(localRow.rolledOverFromBillId),
+        rolled_over_from_month: toNullableStr(localRow.rolledOverFromMonth),
+        total_amount_due_paise: toInt(localRow.totalAmountDuePaise, 0),
+        paid_amount_paise: toInt(localRow.paidAmountPaise, 0),
+        balance_due_paise: toInt(localRow.balanceDuePaise, 0),
+        status: String(localRow.status ?? 'PENDING'),
+        paid_at: toNullableStr(localRow.paidAt),
+        collected_by_employee_id: toNullableStr(localRow.collectedByEmployeeId),
+        generated_at:
+          typeof localRow.generatedAt === 'string' && localRow.generatedAt
+            ? localRow.generatedAt
+            : new Date().toISOString(),
       };
     case 'skippedDeliveries':
       return {
@@ -304,6 +416,8 @@ export function toRemoteRow(
         amount_paise: toInt(localRow.amountPaise, 0),
         mode: String(localRow.mode ?? 'cash'),
         note: toNullableStr(localRow.note),
+        monthly_bill_id: toNullableStr(localRow.monthlyBillId),
+        collected_by_employee_id: toNullableStr(localRow.collectedByEmployeeId),
         created_at:
           typeof localRow.createdAt === 'string' && localRow.createdAt
             ? localRow.createdAt
@@ -323,7 +437,11 @@ export function toRemoteRow(
         ...base,
         date: String(localRow.date),
         type: String(localRow.type ?? 'expense'),
-        head_id: String(localRow.headId),
+        head_id: toNullableStr(
+          localRow.headId && localRow.headId !== '__manual__' ? localRow.headId : null
+        ),
+        head_name: toNullableStr(localRow.headName),
+        entry_source: String(localRow.source ?? 'manual'),
         description: String(localRow.description ?? ''),
         amount_paise: toInt(localRow.amountPaise, 0),
         linked_payment_id: toNullableStr(localRow.linkedPaymentId),
@@ -437,6 +555,15 @@ export function fromRemoteRow(
         publicationId: String(remoteRow.publication_id),
         quantity: toInt(remoteRow.quantity, 0),
       };
+    case 'employeeSalesLogs':
+      return {
+        ...base,
+        date: String(remoteRow.date),
+        employeeId: String(remoteRow.employee_id),
+        publicationId: String(remoteRow.publication_id),
+        actualSalesPaise: toInt(remoteRow.actual_sales_paise, 0),
+        note: toOptStr(remoteRow.note),
+      };
     case 'attendance':
       return {
         ...base,
@@ -474,6 +601,10 @@ export function fromRemoteRow(
         phone: String(remoteRow.phone ?? ''),
         area: String(remoteRow.area ?? ''),
         assignedEmployeeId: toOptStr(remoteRow.assigned_employee_id),
+        billingType:
+          remoteRow.billing_type === 'weekly' || remoteRow.billing_type === 'daily'
+            ? remoteRow.billing_type
+            : 'monthly',
         isHome: Boolean(remoteRow.is_home ?? false),
         isIndividualHouse: Boolean(remoteRow.is_individual_house ?? true),
         commissionBps: toInt(remoteRow.commission_bps, 0),
@@ -491,6 +622,83 @@ export function fromRemoteRow(
         sortOrder: toInt(remoteRow.sort_order, 0),
         active: Boolean(remoteRow.active ?? true),
         isDemoSample: Boolean(remoteRow.is_demo_sample ?? false),
+      };
+    case 'commissionParties':
+      return {
+        ...base,
+        name: String(remoteRow.name ?? ''),
+        phone: String(remoteRow.phone ?? ''),
+        location: String(remoteRow.location ?? ''),
+        commissionBps: toInt(remoteRow.commission_bps, 0),
+        openingBalancePaise: toInt(remoteRow.opening_balance_paise, 0),
+        openingBalanceDate: String(remoteRow.opening_balance_date ?? ''),
+        defaultQty:
+          remoteRow.default_qty && typeof remoteRow.default_qty === 'object'
+            ? remoteRow.default_qty
+            : {},
+        active: Boolean(remoteRow.active ?? true),
+        notes: toOptStr(remoteRow.notes),
+      };
+    case 'partySupplies':
+      return {
+        ...base,
+        date: String(remoteRow.date),
+        partyId: String(remoteRow.party_id),
+        publicationId: String(remoteRow.publication_id),
+        quantity: toInt(remoteRow.quantity, 0),
+      };
+    case 'partyPayments':
+      return {
+        ...base,
+        date: String(remoteRow.date),
+        partyId: String(remoteRow.party_id),
+        amountPaise: toInt(remoteRow.amount_paise, 0),
+        mode: String(remoteRow.mode ?? 'cash'),
+        note: toOptStr(remoteRow.note),
+        createdAt: String(remoteRow.created_at ?? base.updatedAt),
+      };
+    case 'returnLogs':
+      return {
+        ...base,
+        date: String(remoteRow.date),
+        sourceType: remoteRow.source_type === 'party' ? 'party' : 'employee',
+        sourceId: String(remoteRow.source_id),
+        publicationId: String(remoteRow.publication_id),
+        quantity: toInt(remoteRow.quantity, 0),
+        notes: toOptStr(remoteRow.notes),
+      };
+    case 'monthlyBills':
+      return {
+        ...base,
+        monthISO: String(remoteRow.month_iso),
+        customerId: String(remoteRow.customer_id),
+        customerName: String(remoteRow.customer_name ?? ''),
+        location: String(remoteRow.location ?? ''),
+        billingType:
+          remoteRow.billing_type === 'weekly' || remoteRow.billing_type === 'daily'
+            ? remoteRow.billing_type
+            : 'monthly',
+        assignedEmployeeId: toOptStr(remoteRow.assigned_employee_id),
+        assignedEmployeeName: toOptStr(remoteRow.assigned_employee_name),
+        daysInMonth: toInt(remoteRow.days_in_month, 30),
+        items: Array.isArray(remoteRow.items_json) ? remoteRow.items_json : [],
+        paperCostPaise: toInt(remoteRow.paper_cost_paise, 0),
+        paperTotalPaise: toInt(remoteRow.paper_total_paise, 0),
+        serviceChargePaise: toInt(remoteRow.service_charge_paise, 0),
+        currentMonthChargePaise: toInt(remoteRow.current_month_charge_paise, 0),
+        previousUnpaidCarryOverPaise: toInt(remoteRow.previous_unpaid_carry_over_paise, 0),
+        rolledOverFromBillId: toOptStr(remoteRow.rolled_over_from_bill_id),
+        rolledOverFromMonth: toOptStr(remoteRow.rolled_over_from_month),
+        totalAmountDuePaise: toInt(remoteRow.total_amount_due_paise, 0),
+        paidAmountPaise: toInt(remoteRow.paid_amount_paise, 0),
+        balanceDuePaise: toInt(remoteRow.balance_due_paise, 0),
+        status:
+          remoteRow.status === 'PAID' || remoteRow.status === 'ROLLED_OVER'
+            ? remoteRow.status
+            : 'PENDING',
+        paidAt: toOptStr(remoteRow.paid_at),
+        collectedByEmployeeId: toOptStr(remoteRow.collected_by_employee_id),
+        generatedAt: String(remoteRow.generated_at ?? base.updatedAt),
       };
     case 'skippedDeliveries':
       return {
@@ -533,6 +741,8 @@ export function fromRemoteRow(
         amountPaise: toInt(remoteRow.amount_paise, 0),
         mode: String(remoteRow.mode ?? 'cash'),
         note: toOptStr(remoteRow.note),
+        monthlyBillId: toOptStr(remoteRow.monthly_bill_id),
+        collectedByEmployeeId: toOptStr(remoteRow.collected_by_employee_id),
         createdAt: String(remoteRow.created_at ?? base.updatedAt),
       };
     case 'cashHeads':
@@ -549,7 +759,12 @@ export function fromRemoteRow(
         ...base,
         date: String(remoteRow.date),
         type: String(remoteRow.type ?? 'expense'),
-        headId: String(remoteRow.head_id),
+        headId: typeof remoteRow.head_id === 'string' ? remoteRow.head_id : '',
+        headName: toOptStr(remoteRow.head_name),
+        source:
+          remoteRow.entry_source === 'purchase_sales' || remoteRow.entry_source === 'payment'
+            ? remoteRow.entry_source
+            : 'manual',
         description: String(remoteRow.description ?? ''),
         amountPaise: toInt(remoteRow.amount_paise, 0),
         linkedPaymentId: toOptStr(remoteRow.linked_payment_id),

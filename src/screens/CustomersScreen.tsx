@@ -14,6 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getCustomerLastMonthPaymentStatus,
+  resolveAssignedEmployee,
+} from '../domain/calculations';
+import {
   buildCustomerTemplateRows,
   canDeleteCustomer,
   createCustomerWorkbookBuffer,
@@ -21,8 +25,14 @@ import {
   parseCustomerWorkbook,
   type CustomerImportPreview,
 } from '../domain/customerImport';
-import { bpsToPercentLabel, paiseToRupeesInput, percentToBps, rupeesToPaise } from '../domain/money';
-import type { Party } from '../domain/types';
+import {
+  bpsToPercentLabel,
+  formatINR,
+  paiseToRupeesInput,
+  percentToBps,
+  rupeesToPaise,
+} from '../domain/money';
+import type { CustomerBillingType, Party } from '../domain/types';
 import { partyLabel, pubLabel } from '../i18n/strings';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
@@ -58,10 +68,12 @@ export const CustomersScreen: React.FC = () => {
   const [area, setArea] = useState('');
   const [phone, setPhone] = useState('');
   const [assignedEmployeeId, setAssignedEmployeeId] = useState('');
+  const [billingType, setBillingType] = useState<CustomerBillingType>('monthly');
   const [commissionPct, setCommissionPct] = useState('0');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [selectedPapers, setSelectedPapers] = useState<Record<string, number>>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [inspectedCustomerId, setInspectedCustomerId] = useState<string | null>(null);
 
   // Excel Upload Preview
   const [importPreview, setImportPreview] = useState<CustomerImportPreview | null>(null);
@@ -70,10 +82,6 @@ export const CustomersScreen: React.FC = () => {
   const pubById = useMemo(
     () => new Map(db.publications.map((p) => [p.id, p])),
     [db.publications]
-  );
-  const empById = useMemo(
-    () => new Map(db.employees.map((e) => [e.id, e])),
-    [db.employees]
   );
   const activePubs = useMemo(
     () => [...db.publications].filter((p) => p.active).sort((a, b) => a.sortOrder - b.sortOrder),
@@ -149,6 +157,7 @@ export const CustomersScreen: React.FC = () => {
     setArea('');
     setPhone('');
     setAssignedEmployeeId('');
+    setBillingType('monthly');
     setCommissionPct('0');
     setOpeningBalance('0');
     setSelectedPapers({});
@@ -162,6 +171,7 @@ export const CustomersScreen: React.FC = () => {
     setArea(party.area);
     setPhone(party.phone);
     setAssignedEmployeeId(party.assignedEmployeeId ?? '');
+    setBillingType(party.billingType ?? 'monthly');
     setCommissionPct(bpsToPercentLabel(party.commissionBps));
     setOpeningBalance(paiseToRupeesInput(party.openingBalancePaise));
     const papers: Record<string, number> = {};
@@ -220,6 +230,7 @@ export const CustomersScreen: React.FC = () => {
       phone: phone.trim(),
       area: cleanArea,
       assignedEmployeeId: assignedEmployeeId || undefined,
+      billingType,
       isHome: existing?.isHome ?? false,
       isIndividualHouse: existing?.isIndividualHouse ?? true,
       commissionBps: percentToBps(commissionPct),
@@ -541,19 +552,32 @@ export const CustomersScreen: React.FC = () => {
                   className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
-              <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
+              <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
                 Assigned Supplier
                 <select
                   value={assignedEmployeeId}
                   onChange={(e) => setAssignedEmployeeId(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm font-medium text-[var(--ink-primary)]"
                 >
-                  <option value="">Unassigned</option>
+                  <option value="">Auto (Match Location)</option>
                   {activeEmployees.map((emp) => (
                     <option key={emp.id} value={emp.id}>
                       {emp.name}
                     </option>
                   ))}
+                </select>
+              </label>
+              <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
+                Billing Type *
+                <select
+                  required
+                  value={billingType}
+                  onChange={(e) => setBillingType(e.target.value as CustomerBillingType)}
+                  className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm font-semibold text-[var(--ink-primary)]"
+                >
+                  <option value="monthly">Monthly</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="daily">Daily</option>
                 </select>
               </label>
               <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
@@ -568,7 +592,7 @@ export const CustomersScreen: React.FC = () => {
                   className="tabular-nums mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-medium text-[var(--ink-primary)]"
                 />
               </label>
-              <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-3">
+              <label className="text-xs font-semibold text-[var(--ink-secondary)] sm:col-span-2">
                 Opening Balance (₹)
                 <input
                   type="number"
@@ -758,9 +782,10 @@ export const CustomersScreen: React.FC = () => {
                 <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-app)] font-bold text-[var(--ink-secondary)]">
                   <tr>
                     <th className="px-4 py-3 text-left">Customer Name</th>
-                    <th className="px-3 py-3 text-left">Newspaper(s) Purchased</th>
-                    <th className="px-3 py-3 text-left">Location / Area</th>
-                    <th className="px-3 py-3 text-left">Assigned Supplier</th>
+                    <th className="px-3 py-3 text-left">Location</th>
+                    <th className="px-3 py-3 text-left">Assigned Employee</th>
+                    <th className="px-3 py-3 text-left">Newspaper(s)</th>
+                    <th className="px-3 py-3 text-center">Billing Type</th>
                     <th className="px-3 py-3 text-center">Status</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
@@ -771,21 +796,53 @@ export const CustomersScreen: React.FC = () => {
                     const paperEntries = Object.entries(party.defaultQty ?? {}).filter(
                       ([, qty]) => qty > 0
                     );
-                    const supplier = party.assignedEmployeeId
-                      ? empById.get(party.assignedEmployeeId)
-                      : undefined;
+                    const supplier = resolveAssignedEmployee(party, db.employees);
+                    const billingLabel =
+                      party.billingType === 'weekly'
+                        ? 'Weekly'
+                        : party.billingType === 'daily'
+                          ? 'Daily'
+                          : 'Monthly';
+                    const isSelectedRow = inspectedCustomerId === party.id;
                     const deleteCheck = isOwner
                       ? canDeleteCustomer(currentUser?.role, party.id, db)
                       : { ok: false, error: '' };
 
                     return (
-                      <tr key={party.id} className="hover:bg-[var(--bg-app)]">
+                      <tr
+                        key={party.id}
+                        onClick={() =>
+                          setInspectedCustomerId((prev) => (prev === party.id ? null : party.id))
+                        }
+                        className={`cursor-pointer transition ${
+                          isSelectedRow
+                            ? 'bg-[var(--accent-soft)]/70'
+                            : 'hover:bg-[var(--bg-app)]'
+                        }`}
+                      >
                         <td className="px-4 py-2.5">
                           <div className="font-semibold text-[var(--ink-primary)]">{label}</div>
                           {party.phone && (
                             <div className="tabular-nums text-xs text-[var(--ink-muted)]">
                               {party.phone}
                             </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
+                          {party.area || '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
+                          {supplier ? (
+                            <span>
+                              {supplier.name}
+                              {!party.assignedEmployeeId && (
+                                <span className="ml-1 text-[10px] text-[var(--ink-muted)]">
+                                  (auto)
+                                </span>
+                              )}
+                            </span>
+                          ) : (
+                            'Unassigned'
                           )}
                         </td>
                         <td className="px-3 py-2.5">
@@ -805,18 +862,18 @@ export const CustomersScreen: React.FC = () => {
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
-                          {party.area || '—'}
-                        </td>
-                        <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
-                          {supplier ? supplier.name : 'Unassigned'}
+                        <td className="px-3 py-2.5 text-center">
+                          <Badge tone="primary">{billingLabel}</Badge>
                         </td>
                         <td className="px-3 py-2.5 text-center">
                           <Badge tone={party.active ? 'in' : 'neutral'}>
                             {party.active ? 'Active' : 'Inactive'}
                           </Badge>
                         </td>
-                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <td
+                          className="px-4 py-2.5 text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <div className="inline-flex items-center gap-1">
                             <Button
                               size="sm"
@@ -920,6 +977,71 @@ export const CustomersScreen: React.FC = () => {
           </>
         )}
       </Card>
+
+      {/* Customer Click Inspector: Last Month Paid/Unpaid Indicator + Pending Balance */}
+      {(() => {
+        const inspected = inspectedCustomerId
+          ? db.parties.find((p) => p.id === inspectedCustomerId) ?? null
+          : null;
+        if (!inspected) return null;
+        const monthISO = selectedDate.slice(0, 7);
+        const lastStatus = getCustomerLastMonthPaymentStatus(inspected, monthISO, db);
+        const assignedEmp = resolveAssignedEmployee(inspected, db.employees);
+        return (
+          <Card className="mt-4 border-[var(--accent-primary)] p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-[var(--ink-primary)]">
+                    {partyLabel(inspected)}
+                  </h3>
+                  <Badge
+                    tone={
+                      lastStatus.status === 'Paid'
+                        ? 'in'
+                        : lastStatus.status === 'Unpaid'
+                          ? 'due'
+                          : 'neutral'
+                    }
+                  >
+                    Last Month ({lastStatus.prevMonthISO}): {lastStatus.status}
+                  </Badge>
+                  {lastStatus.rolledOverLabel && (
+                    <Badge tone="amber">{lastStatus.rolledOverLabel}</Badge>
+                  )}
+                </div>
+                <div className="mt-1 text-xs text-[var(--ink-secondary)]">
+                  Location: <strong>{inspected.area || '—'}</strong> • Employee:{' '}
+                  <strong>{assignedEmp?.name ?? 'Unassigned'}</strong> • Billing Type:{' '}
+                  <strong className="capitalize">{inspected.billingType ?? 'monthly'}</strong>
+                </div>
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="text-right">
+                  <div className="text-xs text-[var(--ink-muted)]">Current Pending Balance</div>
+                  <div
+                    className={`tabular-nums text-lg font-bold ${
+                      lastStatus.pendingBalancePaise > 0
+                        ? 'text-[var(--accent-due)]'
+                        : 'text-[var(--accent-in)]'
+                    }`}
+                  >
+                    {formatINR(lastStatus.pendingBalancePaise)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectedCustomerId(null)}
+                  className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
+                  aria-label="Close customer details"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </Card>
+        );
+      })()}
     </div>
   );
 };

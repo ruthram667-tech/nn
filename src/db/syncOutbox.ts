@@ -14,20 +14,26 @@ import type {
  */
 const TABLE_PRIORITY: Readonly<Record<string, SyncPriority>> = {
   parties: 1,
+  monthlyBills: 1,
   skippedDeliveries: 1,
   extras: 1,
   payments: 1,
+  partyPayments: 1,
   cashHeads: 1,
   cashEntries: 1,
 
   purchases: 2,
   employeeSupplies: 2,
   employeeReturns: 2,
+  employeeSalesLogs: 2,
+  partySupplies: 2,
+  returnLogs: 2,
   attendance: 2,
 
   publications: 3,
   rateRules: 3,
   employees: 3,
+  commissionParties: 3,
   salaryAdvances: 3,
   settings: 3,
   users: 3,

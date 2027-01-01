@@ -103,10 +103,10 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
     expect(computeBackoffDelayMs(10)).toBe(300_000);
   });
 
-  it('migrates schema v4 -> v5 preserving all records and backfilling sync metadata', () => {
+  it('migrates schema v4 -> v6 preserving all records and backfilling sync metadata', () => {
     const v4 = { ...createTestLedgerFixture(), schemaVersion: 4, setupCompleted: true };
     const migrated = runMigrations(v4);
-    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.schemaVersion).toBe(6);
     expect(migrated.parties.length).toBe(v4.parties.length);
     expect(migrated.parties[0].version).toBe(1);
     expect(migrated.parties[0].deletedAt).toBeNull();
@@ -118,8 +118,8 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
     expect(computePartyBill(neel, TEST_LEDGER_DATE, migrated).newBalancePaise).toBe(149500);
   });
 
-  it('upgrades an existing IndexedDB v1 database to v2 with zero loss and persists outbox/cursor state', async () => {
-    expect(IDB_VERSION).toBe(2);
+  it('upgrades an existing IndexedDB v1 database to v3 with zero loss and persists outbox/cursor state', async () => {
+    expect(IDB_VERSION).toBe(3);
     const idbFactory = new IDBFactory();
     const dbName = `idb-v1-to-v2-${Date.now()}`;
 
@@ -190,7 +190,7 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
     if (!loadRes.ok) return;
     expect(loadRes.migratedFromVersion).toBe(4);
     expect(loadRes.preMigrationBackupSaved).toBe(true);
-    expect(loadRes.db.schemaVersion).toBe(5);
+    expect(loadRes.db.schemaVersion).toBe(6);
     expect(loadRes.db.parties.length).toBeGreaterThan(0);
     expect(loadRes.db.payments.length).toBeGreaterThan(0);
 
@@ -200,7 +200,7 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
 
     // Verify new object stores exist in upgraded IndexedDB
     await new Promise<void>((resolve, reject) => {
-      const checkReq = idbFactory.open(dbName, 2);
+      const checkReq = idbFactory.open(dbName, 3);
       checkReq.onsuccess = () => {
         const names = checkReq.result.objectStoreNames;
         expect(names.contains(SYNC_OUTBOX_STORE)).toBe(true);
@@ -266,7 +266,7 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
     adapter.close();
   });
 
-  it('migrates legacy v4 localStorage payload to IndexedDB v5 cleanly while leaving localStorage untouched', async () => {
+  it('migrates legacy v4 localStorage payload to IndexedDB v6 cleanly while leaving localStorage untouched', async () => {
     const v4Raw = JSON.stringify({ ...createEmptyDatabase(), schemaVersion: 4, setupCompleted: true });
     const storage = createMockStorage({ [DB_STORAGE_KEY]: v4Raw });
     const adapter = createIndexedDbAdapter({
@@ -278,7 +278,7 @@ describe('Phase 9A: Schema v5 & Local Sync Outbox (zero network calls)', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.migratedFromVersion).toBe(4);
-    expect(res.db.schemaVersion).toBe(5);
+    expect(res.db.schemaVersion).toBe(6);
     expect(storage.getItem(DB_STORAGE_KEY)).toBe(v4Raw);
     adapter.close();
   });

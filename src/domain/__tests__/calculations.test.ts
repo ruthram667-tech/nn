@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildOrRolloverMonthlyBills,
+  buildStandaloneReturnRows,
   clampReturnQty,
   computeAllMonthlyCustomerBills,
   computeCashBookOpeningForDate,
   computeCashBookSummary,
+  computeCommissionPartySummary,
   computeDashboardOverview,
   computeDashboardSummary,
+  computeEmployeeCollections,
   computeEmployeeDailySupplyReport,
+  computeEmployeeDirectoryStats,
+  computeEmployeeSupplySalesComparison,
   computeEmployeeSupplySheet,
   computeMonthlyCustomerBill,
   computePartyBalanceBeforeDate,
@@ -18,7 +24,12 @@ import {
   computeSalarySheet,
   computeStockSummary,
   extraAppliesOnDate,
+  getCustomerLastMonthPaymentStatus,
+  matchCustomersForEmployee,
   parseWholeNumberInput,
+  recalculateMonthlyBillRecord,
+  reconcilePurchaseSalesCashEntry,
+  resolveAssignedEmployee,
   resolveRateRule,
   validateEmployeeSupplyRow,
   validatePurchaseTally,
@@ -29,6 +40,7 @@ import {
   canAccessScreen,
   canDeleteCustomerRole,
   canEditNewspapersOrRates,
+  canManageEmployees,
 } from '../permissions';
 import { createUserRecord, normalizeRecoveryCode, verifySecretPBKDF2 } from '../auth';
 import { bpsToPercentLabel, formatINR, mulBps, percentToBps, rupeesToPaise } from '../money';
@@ -48,7 +60,7 @@ import {
 describe('Real Ledger Acceptance Tests (01-12-2026 fixture)', () => {
   it('starts a brand-new install completely empty (zero newspapers, rates, parties, users, or records)', () => {
     const empty = createEmptyDatabase();
-    expect(empty.schemaVersion).toBe(5);
+    expect(empty.schemaVersion).toBe(6);
     expect(empty.setupCompleted).toBe(false);
     expect(empty.users).toHaveLength(0);
     expect(empty.publications).toHaveLength(0);
@@ -256,7 +268,7 @@ describe('Integer paise math and configurable rules', () => {
     const bad = validateBackupPayload({ foo: 'bar' });
     expect(bad.ok).toBe(false);
     const migrated = runMigrations(db);
-    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.schemaVersion).toBe(6);
   });
 
   it('hashes owner passwords and one-time recovery codes using salted PBKDF2', async () => {
@@ -667,7 +679,7 @@ describe('Integer paise math and configurable rules', () => {
       },
     };
     const migrated = runMigrations(v1Raw);
-    expect(migrated.schemaVersion).toBe(5);
+    expect(migrated.schemaVersion).toBe(6);
     expect(migrated.setupCompleted).toBe(true); // Existing agency skips wizard!
     expect(migrated.users).toHaveLength(0); // Only prompts to create Owner account
     expect(migrated.returns).toHaveLength(1);
@@ -830,7 +842,7 @@ describe('Phase 1: Schema v4 safety & calculation bug fixes', () => {
       if (!res.ok) return;
       expect(res.migratedFromVersion).toBe(3);
       expect(res.preMigrationBackupSaved).toBe(true);
-      expect(res.db.schemaVersion).toBe(5);
+      expect(res.db.schemaVersion).toBe(6);
       expect(res.db.employeeSupplies).toEqual([]);
       expect(res.db.employeeReturns).toEqual([]);
       expect(res.db.skippedDeliveries).toEqual([]);
@@ -1446,5 +1458,333 @@ describe('Phase 7: Reports update, Stock/Masters removal & Staff permissions', (
     expect(canEditNewspapersOrRates('owner')).toBe(true);
     expect(canDeleteCustomerRole('staff')).toBe(false);
     expect(canDeleteCustomerRole('owner')).toBe(true);
+    expect(canManageEmployees('staff')).toBe(false);
+    expect(canManageEmployees('owner')).toBe(true);
+    expect(canAccessScreen('staff', 'parties')).toBe(true);
+    expect(canAccessScreen('staff', 'returns')).toBe(true);
+  });
+});
+
+describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Rollover & Purchase->CashBook Sync', () => {
+  function setupAgencyFixture() {
+    const db = createEmptyDatabase();
+    db.setupCompleted = true;
+    db.publications.push(
+      {
+        id: 'pub-dt',
+        nameTa: 'Dinathanthi',
+        nameEn: 'Dinathanthi',
+        shortName: 'DT',
+        sortOrder: 1,
+        active: true,
+        rateConfirmed: true,
+      },
+      {
+        id: 'pub-dm',
+        nameTa: 'Dinamalar',
+        nameEn: 'Dinamalar',
+        shortName: 'DM',
+        sortOrder: 2,
+        active: true,
+        rateConfirmed: true,
+      }
+    );
+    db.rateRules.push(
+      {
+        id: 'r-dt',
+        publicationId: 'pub-dt',
+        effectiveFrom: '2026-01-01',
+        weekday: null,
+        purchaseRatePaise: 600,
+        ratePaise: 800, // ₹8
+        isConfirmed: true,
+      },
+      {
+        id: 'r-dm',
+        publicationId: 'pub-dm',
+        effectiveFrom: '2026-01-01',
+        weekday: null,
+        purchaseRatePaise: 700,
+        ratePaise: 1000, // ₹10
+        isConfirmed: true,
+      }
+    );
+    db.employees.push({
+      id: 'emp-rudra',
+      name: 'Rudramoorthy',
+      phone: '9999999999',
+      role: 'delivery',
+      area: 'Thirunagar, ByePass',
+      salaryType: 'monthly',
+      salaryPaise: 1200000,
+      joiningDate: '2026-01-01',
+      active: true,
+    });
+    db.parties.push(
+      {
+        id: 'cust-1',
+        nameTa: 'Senthil',
+        nameEn: 'Senthil',
+        phone: '9000011111',
+        area: 'Thirunagar',
+        // Notice: no explicit assignedEmployeeId -> auto-matched via "Thirunagar"!
+        billingType: 'monthly',
+        isHome: false,
+        isIndividualHouse: true,
+        commissionBps: 0,
+        publicationCommissionBps: {},
+        openingBalancePaise: 0,
+        openingBalanceDate: '2026-01-01',
+        defaultQty: { 'pub-dt': 1, 'pub-dm': 1 },
+        sortOrder: 1,
+        active: true,
+      },
+      {
+        id: 'cust-2',
+        nameTa: 'Meena',
+        nameEn: 'Meena',
+        phone: '9000022222',
+        area: 'Anna Nagar',
+        assignedEmployeeId: 'emp-rudra',
+        billingType: 'weekly',
+        isHome: false,
+        isIndividualHouse: true,
+        commissionBps: 0,
+        publicationCommissionBps: {},
+        openingBalancePaise: 0,
+        openingBalanceDate: '2026-01-01',
+        defaultQty: { 'pub-dt': 2 },
+        sortOrder: 2,
+        active: true,
+      }
+    );
+    return db;
+  }
+
+  it('auto-matches customers by employee location, segregates by newspaper, and supports individual bill generation', () => {
+    const db = setupAgencyFixture();
+    const matchedEmp = resolveAssignedEmployee(db.parties[0], db.employees);
+    expect(matchedEmp?.id).toBe('emp-rudra');
+
+    const view = matchCustomersForEmployee(db.employees[0], '2026-02', db);
+    expect(view.totalCustomers).toBe(2);
+    expect(view.groups.map((g) => g.publicationName)).toEqual(['Dinathanthi', 'Dinamalar']);
+    // Dinathanthi has both Senthil (auto-matched by Thirunagar) and Meena (explicit)
+    expect(view.groups[0].customers).toHaveLength(2);
+    expect(view.groups[0].customers.find((c) => c.customer.id === 'cust-1')?.matchedBy).toBe('location');
+    expect(view.groups[0].customers.find((c) => c.customer.id === 'cust-2')?.billingFrequency).toBe('weekly');
+    // Dinamalar has only Senthil
+    expect(view.groups[1].customers).toHaveLength(1);
+
+    const dirStats = computeEmployeeDirectoryStats('2026-02-01', db);
+    expect(dirStats[0].locations).toEqual(['Thirunagar', 'ByePass']);
+    expect(dirStats[0].customerCount).toBe(2);
+  });
+
+  it('handles monthly billing (28/29/30/31 days), editable service charge, PAID->employee sync, and unpaid ROLLED_OVER without double-counting', () => {
+    const db = setupAgencyFixture();
+    db.parties = db.parties.map((p) => ({ ...p, openingBalanceDate: '2028-02-01' }));
+    // Month 1 = February 2028 (leap year = 29 days) for cust-1 (₹8 + ₹10 = ₹18/day -> ₹522 = 52,200 paise)
+    const m1 = buildOrRolloverMonthlyBills({
+      monthISO: '2028-02',
+      db,
+      nowISO: '2028-02-01T08:00:00Z',
+    });
+    expect(m1.createdCount).toBe(2);
+    db.monthlyBills = m1.monthlyBills;
+
+    const c1Feb = db.monthlyBills.find((b) => b.customerId === 'cust-1' && b.monthISO === '2028-02')!;
+    expect(c1Feb.daysInMonth).toBe(29);
+    expect(c1Feb.status).toBe('PENDING');
+    expect(c1Feb.paperTotalPaise).toBe(29 * (800 + 1000)); // 52,200 paise
+
+    // Edit Service Charge (+₹30 = 3000 paise) -> immediate recalculation
+    const editedFeb = recalculateMonthlyBillRecord(c1Feb, { serviceChargePaise: 3000 });
+    expect(editedFeb.currentMonthChargePaise).toBe(52200 + 3000);
+    expect(editedFeb.totalAmountDuePaise).toBe(55200);
+    expect(editedFeb.balanceDuePaise).toBe(55200);
+    db.monthlyBills = db.monthlyBills.map((b) => (b.id === editedFeb.id ? editedFeb : b));
+
+    // Mark Meena (cust-2) PAID -> closes bill as PAID and reflects in Rudramoorthy's collection summary
+    const c2Feb = db.monthlyBills.find((b) => b.customerId === 'cust-2' && b.monthISO === '2028-02')!;
+    expect(c2Feb.paperTotalPaise).toBe(29 * 2 * 800); // 46,400 paise
+    const paidC2 = recalculateMonthlyBillRecord(c2Feb, {
+      paidAmountPaise: c2Feb.totalAmountDuePaise,
+      status: 'PAID',
+      paidAt: '2028-02-28T10:00:00Z',
+      collectedByEmployeeId: 'emp-rudra',
+    });
+    db.monthlyBills = db.monthlyBills.map((b) => (b.id === paidC2.id ? paidC2 : b));
+
+    const collections = computeEmployeeCollections('2028-02-01', '2028-02-29', db);
+    expect(collections.find((c) => c.employeeId === 'emp-rudra')?.totalPaise).toBe(46400);
+
+    // Month 2 = March 2028 (31 days): cust-1's unpaid ₹552 rolls over & Month 1 bill marks ROLLED_OVER!
+    const m2 = buildOrRolloverMonthlyBills({
+      monthISO: '2028-03',
+      db,
+      nowISO: '2028-03-01T08:00:00Z',
+    });
+    expect(m2.rolledOverCount).toBe(1);
+    db.monthlyBills = m2.monthlyBills;
+
+    const febAfterRoll = db.monthlyBills.find((b) => b.customerId === 'cust-1' && b.monthISO === '2028-02')!;
+    const marC1 = db.monthlyBills.find((b) => b.customerId === 'cust-1' && b.monthISO === '2028-03')!;
+    expect(febAfterRoll.status).toBe('ROLLED_OVER');
+    expect(marC1.daysInMonth).toBe(31);
+    expect(marC1.previousUnpaidCarryOverPaise).toBe(55200);
+    expect(marC1.rolledOverFromMonth).toBe('2028-02');
+    expect(marC1.totalAmountDuePaise).toBe(31 * 1800 + 55200);
+
+    const lastStatus = getCustomerLastMonthPaymentStatus(db.parties[0], '2028-03', db);
+    expect(lastStatus.status).toBe('Unpaid');
+    expect(lastStatus.rolledOverLabel).toBe('2028-02 Unpaid');
+
+    // Unified Single Source of Truth across Dashboard and Profit: March revenue = March current charges ONLY (no double-counting Feb carryover!)
+    const marOverview = computeDashboardOverview('2028-03-15', db);
+    const marProfit = computeProfitSummary('2028-03-01', '2028-03-31', db);
+    const expectedMarCustomerCharges = 31 * 1800 + 31 * 2 * 800; // Senthil + Meena March charges
+    expect(marOverview.customerMonthlyBilledPaise).toBe(expectedMarCustomerCharges);
+    expect(marProfit.customerMonthlyBilledPaise).toBe(expectedMarCustomerCharges);
+    expect(marOverview.openingBalancePaise).toBe(55200); // Only unpaid arrears carried forward
+  });
+
+  it('tracks bulk Commission Parties (no salary), integrates standalone Returns, compares Employee Actual vs Fixed Sales, and auto-syncs Purchase->CashBook in place with continuous daily Opening Balance', () => {
+    const db = setupAgencyFixture();
+
+    // 1. Supply Sheet Actual vs Fixed Sales Amount comparison
+    db.employeeSupplies.push({
+      id: 'es-1',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      quantity: 70,
+      updatedAt: '',
+    });
+    db.employeeReturns.push({
+      id: 'er-1',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      quantity: 5,
+      updatedAt: '',
+    });
+    // Sales = 65 copies × ₹8 = ₹520 (52,000 paise); employee handed over ₹500 (50,000 paise) -> −₹20 shortfall
+    db.employeeSalesLogs.push({
+      id: 'esales-1',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      actualSalesPaise: 50000,
+      updatedAt: '',
+    });
+    const cmp = computeEmployeeSupplySalesComparison('2026-12-01', 'pub-dt', db);
+    expect(cmp.totalFixedSalesPaise).toBe(52000);
+    expect(cmp.totalActualSalesPaise).toBe(50000);
+    expect(cmp.totalDifferencePaise).toBe(-2000);
+
+    // 2. Purchase Direct Sales -> Cash Book Income auto-sync (idempotent in-place update + continuous daily opening)
+    db.settings.cashBookOpeningBalancePaise = 50000; // Base ₹500
+    db.purchases.push({
+      id: 'pur-1',
+      date: '2026-12-01',
+      publicationId: 'pub-dt',
+      quantity: 80, // Auto supplied = 70 -> Direct Sales = 10 × ₹8 = ₹80 (8,000 paise)
+      suppliedOverride: null,
+      balanceOverride: 0,
+      updatedAt: '',
+    });
+    const sync1 = reconcilePurchaseSalesCashEntry('2026-12-01', db, '2026-12-01T08:00:00Z');
+    expect(sync1.changed).toBe(true);
+    db.cashEntries = sync1.cashEntries;
+    expect(db.cashEntries).toHaveLength(1);
+    expect(db.cashEntries[0].amountPaise).toBe(8000);
+    expect(db.cashEntries[0].source).toBe('purchase_sales');
+
+    // Update Purchase Balance = 5 -> Direct Sales becomes 5 × ₹8 = ₹40 (4,000 paise) updating SAME entry in place (no duplicate!)
+    db.purchases[0] = { ...db.purchases[0], balanceOverride: 5 };
+    const sync2 = reconcilePurchaseSalesCashEntry('2026-12-01', db, '2026-12-01T09:00:00Z');
+    expect(sync2.changed).toBe(true);
+    db.cashEntries = sync2.cashEntries;
+    expect(db.cashEntries).toHaveLength(1);
+    expect(db.cashEntries[0].amountPaise).toBe(4000);
+
+    // Manual Cash Book free-text expense on Day 1: ₹10 Tea -> Day 1 Closing = ₹500 + ₹40 - ₹10 = ₹530 -> Day 2 Auto Opening = ₹530!
+    db.cashEntries.push({
+      id: 'cb-tea',
+      date: '2026-12-01',
+      type: 'expense',
+      headId: '',
+      headName: 'Office Tea',
+      source: 'manual',
+      description: 'Evening tea',
+      amountPaise: 1000,
+      createdAt: '2026-12-01T17:00:00Z',
+    });
+    const day1Summary = computeCashBookSummary(
+      db.cashEntries.filter((c) => c.date === '2026-12-01'),
+      db.cashHeads,
+      computeCashBookOpeningForDate('2026-12-01', db.settings.cashBookOpeningBalancePaise, db.cashEntries)
+    );
+    expect(day1Summary.closingBalancePaise).toBe(53000);
+    expect(
+      computeCashBookOpeningForDate('2026-12-02', db.settings.cashBookOpeningBalancePaise, db.cashEntries)
+    ).toBe(53000);
+
+    // 3. Dedicated Bulk Commission Party + Standalone Return Logs
+    db.commissionParties.push({
+      id: 'cp-stall',
+      name: 'Central Bus Stand Stall',
+      phone: '9888877777',
+      location: 'Bus Stand',
+      commissionBps: 1000, // 10%
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-12-01',
+      defaultQty: { 'pub-dt': 50 },
+      active: true,
+    });
+    db.partySupplies.push({
+      id: 'ps-1',
+      date: '2026-12-01',
+      partyId: 'cp-stall',
+      publicationId: 'pub-dt',
+      quantity: 50, // Gross ₹400, Comm 10% ₹40 -> Net ₹360
+      updatedAt: '',
+    });
+    db.returnLogs.push({
+      id: 'rlog-1',
+      date: '2026-12-01',
+      sourceType: 'party',
+      sourceId: 'cp-stall',
+      publicationId: 'pub-dt',
+      quantity: 5, // Return credit net_after_commission: 5 × ₹8 × 90% = ₹36
+      notes: 'Evening unsold',
+      updatedAt: '',
+    });
+    db.partyPayments.push({
+      id: 'ppay-1',
+      date: '2026-12-01',
+      partyId: 'cp-stall',
+      amountPaise: 20000, // ₹200
+      mode: 'cash',
+      createdAt: '2026-12-01T18:00:00Z',
+    });
+
+    const cpSummary = computeCommissionPartySummary(
+      db.commissionParties[0],
+      '2026-12-01',
+      '2026-12-31',
+      db,
+      '2026-12-01'
+    );
+    expect(cpSummary.dailySupplyQty).toBe(50);
+    expect(cpSummary.totalReturnedQty).toBe(5);
+    expect(cpSummary.grossPaise).toBe(40000);
+    expect(cpSummary.commissionPaise).toBe(4000);
+    expect(cpSummary.returnCreditPaise).toBe(3600);
+    expect(cpSummary.netPayablePaise).toBe(32400); // ₹324
+    expect(cpSummary.totalPaidPaise).toBe(20000);
+    expect(cpSummary.pendingBalancePaise).toBe(12400); // ₹124
+    expect(buildStandaloneReturnRows('2026-12-01', 'party', db)).toHaveLength(1);
   });
 });

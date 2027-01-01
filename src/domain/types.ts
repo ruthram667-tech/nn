@@ -9,6 +9,10 @@ export type PlatformTarget = 'web_pwa' | 'windows_desktop' | 'android';
 export type WeekdayIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6; // 0=Sun..6=Sat
 
 export type UserRole = 'owner' | 'staff';
+export type CustomerBillingType = 'monthly' | 'weekly' | 'daily';
+export type MonthlyBillStatus = 'PENDING' | 'PAID' | 'ROLLED_OVER';
+export type ReturnSourceType = 'employee' | 'party';
+export type CashBookEntrySource = 'manual' | 'purchase_sales' | 'payment';
 export type EmployeeRole = 'delivery' | 'collection' | 'office';
 export type SalaryType = 'monthly' | 'daily';
 export type AttendanceStatus = 'present' | 'absent';
@@ -20,10 +24,12 @@ export type ScreenId =
   | 'dashboard'
   | 'purchase'
   | 'supply'
-  | 'bills'
-  | 'cashbook'
   | 'employees'
   | 'customers'
+  | 'parties'
+  | 'returns'
+  | 'bills'
+  | 'cashbook'
   | 'reports'
   | 'setup'
   | 'backup';
@@ -186,6 +192,8 @@ export interface Party extends SyncMetadata {
   nameEn: string;
   phone: string;
   area: string;
+  /** Customer billing categorization: Monthly | Weekly | Daily (defaults 'monthly' in v6). */
+  billingType?: CustomerBillingType;
   /** Optional assigned employee ID for collection & delivery tracking. */
   assignedEmployeeId?: string;
   /** True for legacy home/own distribution rows preserved in storage. */
@@ -199,6 +207,100 @@ export interface Party extends SyncMetadata {
   sortOrder: number;
   active: boolean;
   isDemoSample?: boolean;
+}
+
+/** Dedicated Bulk Buyer / Commission Agent (strictly no salary fields). */
+export interface CommissionParty extends SyncMetadata {
+  id: string;
+  name: string;
+  phone: string;
+  location: string;
+  commissionBps: BasisPoints;
+  openingBalancePaise: Paise;
+  openingBalanceDate: string;
+  defaultQty: Record<string, number>;
+  active: boolean;
+  notes?: string;
+}
+
+export interface PartyBulkSupplyEntry extends SyncMetadata {
+  id: string;
+  date: string;
+  partyId: string;
+  publicationId: string;
+  quantity: number;
+  updatedAt: string;
+}
+
+export interface PartyPaymentEntry extends SyncMetadata {
+  id: string;
+  date: string;
+  partyId: string;
+  amountPaise: Paise;
+  mode: 'cash' | 'upi' | 'bank' | 'cheque';
+  note?: string;
+  createdAt: string;
+}
+
+/** Standalone Return Log tracking daily returns from either an Employee or a Party. */
+export interface ReturnLogEntry extends SyncMetadata {
+  id: string;
+  date: string;
+  sourceType: ReturnSourceType;
+  sourceId: string;
+  publicationId: string;
+  quantity: number;
+  notes?: string;
+  updatedAt: string;
+}
+
+/** Actual daily sales cash handed over by an employee on the Supply Sheet. */
+export interface EmployeeSalesEntry extends SyncMetadata {
+  id: string;
+  date: string;
+  employeeId: string;
+  publicationId: string;
+  actualSalesPaise: Paise;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface MonthlyBillLineItem {
+  publicationId: string;
+  publicationName: string;
+  dailyQty: number;
+  daysInMonth: number;
+  billedDays?: number;
+  unitRatePaise: Paise;
+  lineTotalPaise: Paise;
+}
+
+export interface MonthlyBillRecord extends SyncMetadata {
+  id: string;
+  monthISO: string; // YYYY-MM
+  customerId: string;
+  customerName: string;
+  location: string;
+  billingType: CustomerBillingType;
+  assignedEmployeeId?: string;
+  assignedEmployeeName?: string;
+  daysInMonth: number;
+  items: MonthlyBillLineItem[];
+  paperCostPaise: Paise;
+  paperTotalPaise: Paise;
+  serviceChargePaise: Paise;
+  currentMonthChargePaise: Paise;
+  previousUnpaidCarryOverPaise: Paise;
+  rolledOverFromBillId?: string;
+  rolledOverFromMonth?: string;
+  totalAmountDuePaise: Paise;
+  paidAmountPaise: Paise;
+  balanceDuePaise: Paise;
+  status: MonthlyBillStatus;
+  paidAt?: string;
+  collectedByEmployeeId?: string;
+  generatedAt: string;
+  updatedAt: string;
 }
 
 export interface PurchaseEntry extends SyncMetadata {
@@ -230,13 +332,17 @@ export interface ReturnEntry extends SyncMetadata {
   updatedAt: string;
 }
 
+export type PaymentMode = 'cash' | 'upi' | 'bank' | 'cheque';
+
 export interface PaymentEntry extends SyncMetadata {
   id: string;
   date: string;
   partyId: string;
   amountPaise: Paise;
-  mode: 'cash' | 'upi' | 'bank' | 'cheque';
+  mode: PaymentMode;
   note?: string;
+  monthlyBillId?: string;
+  collectedByEmployeeId?: string;
   createdAt: string;
 }
 
@@ -254,6 +360,10 @@ export interface CashBookEntry extends SyncMetadata {
   date: string;
   type: 'income' | 'expense';
   headId: string;
+  /** Free-text custom Head label edited directly by the user. */
+  headName?: string;
+  /** Distinguishes manual entries vs idempotent Purchase Direct Sales auto-sync. */
+  source?: CashBookEntrySource;
   description: string;
   amountPaise: Paise;
   createdAt: string;
@@ -343,10 +453,16 @@ export interface LedgerDatabase {
   employees: Employee[];
   employeeSupplies: EmployeeSupplyEntry[];
   employeeReturns: EmployeeReturnEntry[];
+  employeeSalesLogs: EmployeeSalesEntry[];
   attendance: AttendanceEntry[];
   salaryAdvances: SalaryAdvance[];
   extras: ExtraItem[];
   parties: Party[];
+  commissionParties: CommissionParty[];
+  partySupplies: PartyBulkSupplyEntry[];
+  partyPayments: PartyPaymentEntry[];
+  returnLogs: ReturnLogEntry[];
+  monthlyBills: MonthlyBillRecord[];
   partyNameHistory: string[];
   skippedDeliveries: SkippedDeliveryEntry[];
   purchases: PurchaseEntry[];

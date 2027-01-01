@@ -55,12 +55,12 @@ describe('Phase 2: IndexedDB adapter & safe localStorage migration', () => {
     expect(firstLoad.ok).toBe(true);
     if (!firstLoad.ok) return;
     expect(firstLoad.migratedFromVersion).toBeUndefined();
-    expect(firstLoad.db.schemaVersion).toBe(5);
+    expect(firstLoad.db.schemaVersion).toBe(6);
     expect(firstLoad.db.parties).toEqual([]);
 
     const populated: LedgerDatabase = {
       ...createTestLedgerFixture(),
-      schemaVersion: 5,
+      schemaVersion: 6,
       setupCompleted: true,
       employeeSupplies: [
         {
@@ -195,7 +195,7 @@ describe('Phase 2: IndexedDB adapter & safe localStorage migration', () => {
 
     expect(loadRes.migratedFromVersion).toBe(3);
     expect(loadRes.preMigrationBackupSaved).toBe(true);
-    expect(loadRes.db.schemaVersion).toBe(5);
+    expect(loadRes.db.schemaVersion).toBe(6);
 
     // Balance matches exactly after v3 localStorage -> v4 IndexedDB migration
     const neel = loadRes.db.parties.find((p) => p.id === 'neelakandan')!;
@@ -336,7 +336,7 @@ describe('Phase 2: IndexedDB adapter & safe localStorage migration', () => {
       const afterRestore = await adapter.loadDatabaseResult();
       expect(afterRestore.ok).toBe(true);
       if (afterRestore.ok) {
-        expect(afterRestore.db.schemaVersion).toBe(5);
+        expect(afterRestore.db.schemaVersion).toBe(6);
         expect(afterRestore.db.parties).toEqual(validated.db.parties);
         expect(byId(afterRestore.db.supplies)).toEqual(byId(validated.db.supplies));
       }

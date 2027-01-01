@@ -8,14 +8,19 @@ import type {
   BackupSnapshot,
   CashBookEntry,
   CashBookHead,
+  CommissionParty,
   Employee,
   ExtraItem,
   LedgerDatabase,
+  MonthlyBillRecord,
   Paise,
   Party,
   PaymentEntry,
+  PaymentMode,
   Publication,
   RateRule,
+  ReturnLogEntry,
+  ReturnSourceType,
   SalaryAdvance,
   ScreenId,
   SyncOutboxItem,
@@ -30,8 +35,12 @@ import {
 } from '../domain/auth';
 import { CURRENT_SCHEMA_VERSION, createEmptyDatabase } from '../domain/seed';
 import {
+  buildOrRolloverMonthlyBills,
   clampReturnQty,
   computeAutoSuppliedQty,
+  recalculateMonthlyBillRecord,
+  reconcilePurchaseSalesCashEntry,
+  resolveAssignedEmployee,
   validateEmployeeSupplyRow,
   validatePurchaseTally,
 } from '../domain/calculations';
@@ -121,6 +130,7 @@ interface AppContextValue {
     address: string;
     username: string;
     password: string;
+    existingDeviceAction?: 'add_user' | 'fresh_agency';
   }) => Promise<{ ok: boolean; error?: string; recoveryCode?: string }>;
   login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
@@ -180,7 +190,15 @@ interface AppContextValue {
   ) => void;
   clearDaySupplies: (date: string) => void;
   setReturnQty: (date: string, partyId: string, publicationId: string, quantity: number) => boolean;
-  // Party helpers
+  // Party & Employee helpers
+  addEmployeeByName: (name: string, area?: string) => Employee | null;
+  setEmployeeActualSales: (
+    date: string,
+    employeeId: string,
+    publicationId: string,
+    actualSalesPaise: Paise,
+    note?: string
+  ) => { ok: boolean; error?: string };
   addPartyByName: (name: string) => Party | null;
   renameParty: (partyId: string, newName: string) => void;
   createQuickSupplyBill: (
@@ -188,6 +206,61 @@ interface AppContextValue {
     customerName: string,
     items: Array<{ publicationId: string; quantity: number }>
   ) => string | null;
+  // Bulk Commission Parties (Section 5)
+  upsertCommissionParty: (party: CommissionParty) => { ok: boolean; error?: string };
+  deleteCommissionParty: (partyId: string) => { ok: boolean; error?: string };
+  setPartyBulkSupplyQty: (
+    date: string,
+    partyId: string,
+    publicationId: string,
+    quantity: number
+  ) => { ok: boolean; error?: string };
+  addPartyPayment: (payment: {
+    date: string;
+    partyId: string;
+    amountPaise: Paise;
+    mode: PaymentMode;
+    note?: string;
+  }) => boolean;
+  deletePartyPayment: (paymentId: string) => void;
+  // Standalone Returns Log (Section 5)
+  upsertReturnLog: (entry: {
+    id?: string;
+    date: string;
+    sourceType: ReturnSourceType;
+    sourceId: string;
+    publicationId: string;
+    quantity: number;
+    notes?: string;
+  }) => { ok: boolean; error?: string };
+  deleteReturnLog: (returnId: string) => void;
+  // Monthly Billing System (Section 6)
+  generateAllMonthlyBills: (monthISO: string) => {
+    createdCount: number;
+    rolledOverCount: number;
+  };
+  generateCustomerMonthlyBill: (
+    monthISO: string,
+    customerId: string
+  ) => MonthlyBillRecord | null;
+  updateMonthlyBillServiceCharge: (billId: string, serviceChargePaise: Paise) => void;
+  markMonthlyBillPaid: (
+    billId: string,
+    opts?: {
+      mode?: PaymentMode;
+      date?: string;
+      note?: string;
+      collectedByEmployeeId?: string;
+    }
+  ) => boolean;
+  recordMonthlyBillPayment: (params: {
+    billId: string;
+    amountPaise: Paise;
+    mode: PaymentMode;
+    date: string;
+    note?: string;
+    collectedByEmployeeId?: string;
+  }) => boolean;
   // Payment mutations
   addPayment: (payment: Omit<PaymentEntry, 'id' | 'createdAt'>) => boolean;
   updatePayment: (payment: PaymentEntry) => boolean;
@@ -839,10 +912,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // ---------------- AUTH ----------------
   const createOwnerAccount: AppContextValue['createOwnerAccount'] = useCallback(
-    async ({ agencyName, ownerName, phone, address, username, password }) => {
+    async ({
+      agencyName,
+      ownerName,
+      phone,
+      address,
+      username,
+      password,
+      existingDeviceAction = 'add_user',
+    }) => {
+      const cleanUser = normalizeUsername(username);
+      const hasExistingUsers = db.users.length > 0;
+
+      if (hasExistingUsers && existingDeviceAction !== 'fresh_agency') {
+        if (db.users.some((u) => normalizeUsername(u.username) === cleanUser)) {
+          return {
+            ok: false,
+            error: `Username "${cleanUser}" already exists. Use Login or pick another username.`,
+          };
+        }
+        try {
+          const { user } = await createUserRecord({
+            username: cleanUser,
+            displayName: ownerName,
+            password,
+            role: 'staff',
+            phone,
+            withRecoveryCode: false,
+          });
+          const now = new Date().toISOString();
+          setDb((prev) => ({
+            ...prev,
+            updatedAt: now,
+            users: [...prev.users, user],
+            auditLogs: appendAudit(prev.auditLogs, {
+              screen: 'auth',
+              action: 'create',
+              entityType: 'staff_account',
+              entityId: user.id,
+              actor: user.username,
+              summary: `Signed up new user "${user.username}" (${ownerName}).`,
+            }),
+          }));
+          setSessionUserId(user.id);
+          writeSessionUserId(user.id);
+          setActiveScreenRaw('dashboard');
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'Failed to sign up.' };
+        }
+      }
+
       try {
         const { user, recoveryCode } = await createUserRecord({
-          username,
+          username: cleanUser,
           displayName: ownerName,
           password,
           role: 'owner',
@@ -851,22 +974,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const now = new Date().toISOString();
         setDb((prev) => {
+          const base =
+            hasExistingUsers && existingDeviceAction === 'fresh_agency'
+              ? createEmptyDatabase()
+              : prev;
           const hasExistingData =
-            prev.publications.length > 0 || prev.parties.length > 0 || prev.supplies.length > 0;
+            base.publications.length > 0 || base.parties.length > 0 || base.supplies.length > 0;
           return {
-            ...prev,
+            ...base,
             updatedAt: now,
-            setupCompleted: prev.setupCompleted || hasExistingData,
+            setupCompleted:
+              hasExistingUsers && existingDeviceAction === 'fresh_agency'
+                ? false
+                : base.setupCompleted || hasExistingData,
             users: [user],
             settings: {
-              ...prev.settings,
+              ...base.settings,
               agencyNameEn: agencyName,
               agencyNameTa: agencyName,
               ownerName,
               phone,
               address,
             },
-            auditLogs: appendAudit(prev.auditLogs, {
+            auditLogs: appendAudit(base.auditLogs, {
               screen: 'auth',
               action: 'create',
               entityType: 'owner_account',
@@ -884,7 +1014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { ok: false, error: err instanceof Error ? err.message : 'Failed to create account.' };
       }
     },
-    []
+    [db.users]
   );
 
   const login: AppContextValue['login'] = useCallback(
@@ -1438,7 +1568,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ]
           : retained;
 
-        return {
+        const baseNext: LedgerDatabase = {
           ...prev,
           updatedAt: now,
           purchases,
@@ -1451,6 +1581,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: summaryBuilder(existing?.quantity ?? 0),
           }),
         };
+        const syncedCash = reconcilePurchaseSalesCashEntry(date, baseNext, now);
+        return syncedCash.changed
+          ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+          : baseNext;
       });
       return { ok: true };
     },
@@ -1536,7 +1670,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           note: s.note,
           updatedAt: now,
         }));
-        return {
+        const baseNext: LedgerDatabase = {
           ...prev,
           updatedAt: now,
           purchases: [...retained, ...copied],
@@ -1549,6 +1683,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Copied ${copied.length} purchase entries from ${fromDate} to ${toDate}.`,
           }),
         };
+        const syncedCash = reconcilePurchaseSalesCashEntry(toDate, baseNext, now);
+        return syncedCash.changed
+          ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+          : baseNext;
       });
     },
     [currentUser?.username]
@@ -1710,7 +1848,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 },
               ];
 
-        return {
+        const baseNext: LedgerDatabase = {
           ...prev,
           updatedAt: now,
           employeeSupplies,
@@ -1723,6 +1861,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             summary: `Employee supply ${emp?.name ?? employeeId} / ${pub?.nameEn ?? publicationId} on ${date}: ${existing?.quantity ?? 0} -> ${quantity}`,
           }),
         };
+        const syncedCash = reconcilePurchaseSalesCashEntry(date, baseNext, now);
+        return syncedCash.changed
+          ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+          : baseNext;
       });
       return { ok: true };
     },
@@ -1808,33 +1950,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       mutateWithScopedUndo(
         `Cleared ${removedSupplies.length} supply and ${removedReturns.length} return entries for ${date}`,
-        (prev) => ({
-          ...prev,
-          updatedAt: new Date().toISOString(),
-          employeeSupplies: prev.employeeSupplies.filter((s) => s.date !== date),
-          employeeReturns: prev.employeeReturns.filter((r) => r.date !== date),
-          auditLogs: appendAudit(prev.auditLogs, {
-            screen: 'supply',
-            action: 'delete',
-            entityType: 'employee_supply_batch',
-            entityId: date,
-            actor: currentUser?.username,
-            summary: `Cleared ${removedSupplies.length} employee supply and ${removedReturns.length} return entries on ${date}.`,
-          }),
-        }),
-        (prev) => ({
-          ...prev,
-          employeeSupplies: mergeMissingByKey(
-            prev.employeeSupplies,
-            removedSupplies,
-            (s) => `${s.date}|${s.employeeId}|${s.publicationId}`
-          ),
-          employeeReturns: mergeMissingByKey(
-            prev.employeeReturns,
-            removedReturns,
-            (r) => `${r.date}|${r.employeeId}|${r.publicationId}`
-          ),
-        }),
+        (prev) => {
+          const now = new Date().toISOString();
+          const baseNext: LedgerDatabase = {
+            ...prev,
+            updatedAt: now,
+            employeeSupplies: prev.employeeSupplies.filter((s) => s.date !== date),
+            employeeReturns: prev.employeeReturns.filter((r) => r.date !== date),
+            auditLogs: appendAudit(prev.auditLogs, {
+              screen: 'supply',
+              action: 'delete',
+              entityType: 'employee_supply_batch',
+              entityId: date,
+              actor: currentUser?.username,
+              summary: `Cleared ${removedSupplies.length} employee supply and ${removedReturns.length} return entries on ${date}.`,
+            }),
+          };
+          const syncedCash = reconcilePurchaseSalesCashEntry(date, baseNext, now);
+          return syncedCash.changed
+            ? { ...baseNext, cashEntries: syncedCash.cashEntries }
+            : baseNext;
+        },
+        (prev) => {
+          const restored: LedgerDatabase = {
+            ...prev,
+            employeeSupplies: mergeMissingByKey(
+              prev.employeeSupplies,
+              removedSupplies,
+              (s) => `${s.date}|${s.employeeId}|${s.publicationId}`
+            ),
+            employeeReturns: mergeMissingByKey(
+              prev.employeeReturns,
+              removedReturns,
+              (r) => `${r.date}|${r.employeeId}|${r.publicationId}`
+            ),
+          };
+          const syncedCash = reconcilePurchaseSalesCashEntry(date, restored);
+          return syncedCash.changed
+            ? { ...restored, cashEntries: syncedCash.cashEntries }
+            : restored;
+        },
         'warning'
       );
     },
@@ -2104,6 +2259,579 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [currentUser?.username, db.parties]
   );
 
+  // ---------------- SCHEMA V6: SUPPLY ADD EMPLOYEE + ACTUAL SALES COMPARISON ----------------
+  const addEmployeeByName = useCallback(
+    (rawName: string, rawArea = ''): Employee | null => {
+      if (!isOwner) {
+        notify('Only Owner can add employees.', 'warning');
+        return null;
+      }
+      const name = rawName.trim();
+      if (!name) return null;
+      const existing = db.employees.find(
+        (e) => e.name.trim().toLowerCase() === name.toLowerCase()
+      );
+      if (existing) {
+        if (!existing.active) {
+          const now = new Date().toISOString();
+          setDb((prev) => ({
+            ...prev,
+            updatedAt: now,
+            employees: prev.employees.map((e) =>
+              e.id === existing.id
+                ? { ...e, active: true, area: rawArea.trim() || e.area, updatedAt: now }
+                : e
+            ),
+          }));
+        }
+        return { ...existing, active: true };
+      }
+      const now = new Date().toISOString();
+      const created: Employee = {
+        id: makeId('emp'),
+        name,
+        phone: '',
+        role: 'delivery',
+        area: rawArea.trim(),
+        salaryType: 'monthly',
+        salaryPaise: 0,
+        joiningDate: selectedDate,
+        active: true,
+        updatedAt: now,
+      };
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: now,
+        employees: [...prev.employees, created],
+        auditLogs: appendAudit(prev.auditLogs, {
+          screen: 'supply',
+          action: 'create',
+          entityType: 'employee',
+          entityId: created.id,
+          actor: currentUser?.username,
+          summary: `Added employee from Supply Sheet: ${name}`,
+        }),
+      }));
+      return created;
+    },
+    [currentUser?.username, db.employees, isOwner, notify, selectedDate]
+  );
+
+  const setEmployeeActualSales = useCallback(
+    (
+      date: string,
+      employeeId: string,
+      publicationId: string,
+      actualSalesPaise: Paise,
+      note?: string
+    ): { ok: boolean; error?: string } => {
+      if (!Number.isFinite(actualSalesPaise) || actualSalesPaise < 0) {
+        return { ok: false, error: 'Sales amount cannot be negative.' };
+      }
+      const safePaise = Math.max(0, Math.round(actualSalesPaise));
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const existing = (prev.employeeSalesLogs ?? []).find(
+          (l) => l.date === date && l.employeeId === employeeId && l.publicationId === publicationId
+        );
+        const retained = (prev.employeeSalesLogs ?? []).filter(
+          (l) => !(l.date === date && l.employeeId === employeeId && l.publicationId === publicationId)
+        );
+        const employeeSalesLogs = [
+          ...retained,
+          {
+            id: existing?.id ?? makeId('esales'),
+            date,
+            employeeId,
+            publicationId,
+            actualSalesPaise: safePaise,
+            note: note?.trim() || existing?.note,
+            updatedAt: now,
+          },
+        ];
+        return {
+          ...prev,
+          updatedAt: now,
+          employeeSalesLogs,
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
+  // ---------------- SCHEMA V6: COMMISSION PARTIES (BULK BUYERS - NO SALARY) ----------------
+  const upsertCommissionParty = useCallback(
+    (party: CommissionParty): { ok: boolean; error?: string } => {
+      const cleanName = party.name.trim();
+      if (!cleanName) {
+        return { ok: false, error: 'Party name is required.' };
+      }
+      const now = new Date().toISOString();
+      const nextParty: CommissionParty = {
+        ...party,
+        name: cleanName,
+        phone: party.phone.trim(),
+        location: party.location.trim(),
+        commissionBps: Math.max(0, Math.min(10000, Math.trunc(party.commissionBps || 0))),
+        updatedAt: now,
+      };
+      setDb((prev) => {
+        const list = prev.commissionParties ?? [];
+        const exists = list.some((p) => p.id === nextParty.id);
+        return {
+          ...prev,
+          updatedAt: now,
+          commissionParties: exists
+            ? list.map((p) => (p.id === nextParty.id ? nextParty : p))
+            : [...list, nextParty],
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'parties',
+            action: exists ? 'update' : 'create',
+            entityType: 'commission_party',
+            entityId: nextParty.id,
+            actor: currentUser?.username,
+            summary: `${exists ? 'Updated' : 'Added'} commission party: ${cleanName}`,
+          }),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser?.username]
+  );
+
+  const deleteCommissionParty = useCallback(
+    (partyId: string): { ok: boolean; error?: string } => {
+      if (!isOwner) {
+        return { ok: false, error: 'Only Owner can delete parties. Staff can add and edit only.' };
+      }
+      const target = (db.commissionParties ?? []).find((p) => p.id === partyId);
+      if (!target) return { ok: false, error: 'Party not found.' };
+
+      const hasSupplies = (db.partySupplies ?? []).some((s) => s.partyId === partyId);
+      const hasPayments = (db.partyPayments ?? []).some((p) => p.partyId === partyId);
+      const hasReturns = (db.returnLogs ?? []).some(
+        (r) => r.sourceType === 'party' && r.sourceId === partyId
+      );
+      if (hasSupplies || hasPayments || hasReturns || target.openingBalancePaise !== 0) {
+        return {
+          ok: false,
+          error: 'Cannot delete party with supply, return, or payment history. Deactivate instead.',
+        };
+      }
+
+      mutateWithScopedUndo(
+        `Deleted party "${target.name}"`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          commissionParties: (prev.commissionParties ?? []).filter((p) => p.id !== partyId),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'parties',
+            action: 'delete',
+            entityType: 'commission_party',
+            entityId: partyId,
+            actor: currentUser?.username,
+            summary: `Deleted commission party: ${target.name}`,
+          }),
+        }),
+        (prev) => ({
+          ...prev,
+          commissionParties: mergeMissingById(prev.commissionParties ?? [], [target]),
+        }),
+        'warning'
+      );
+      return { ok: true };
+    },
+    [currentUser?.username, db.commissionParties, db.partyPayments, db.partySupplies, db.returnLogs, isOwner, mutateWithScopedUndo]
+  );
+
+  const setPartyBulkSupplyQty = useCallback(
+    (
+      date: string,
+      partyId: string,
+      publicationId: string,
+      quantity: number
+    ): { ok: boolean; error?: string } => {
+      if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity < 0) {
+        return { ok: false, error: 'Supply quantity must be a whole number >= 0.' };
+      }
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const list = prev.partySupplies ?? [];
+        const existing = list.find(
+          (s) => s.date === date && s.partyId === partyId && s.publicationId === publicationId
+        );
+        const retained = list.filter(
+          (s) => !(s.date === date && s.partyId === partyId && s.publicationId === publicationId)
+        );
+        const partySupplies =
+          quantity === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('psup'),
+                  date,
+                  partyId,
+                  publicationId,
+                  quantity,
+                  updatedAt: now,
+                },
+              ];
+        return {
+          ...prev,
+          updatedAt: now,
+          partySupplies,
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
+  const addPartyPayment = useCallback(
+    (payment: {
+      date: string;
+      partyId: string;
+      amountPaise: Paise;
+      mode: PaymentMode;
+      note?: string;
+    }): boolean => {
+      const safePaise = Math.max(0, Math.trunc(payment.amountPaise));
+      if (safePaise <= 0) return false;
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const party = (prev.commissionParties ?? []).find((p) => p.id === payment.partyId);
+        const entry = {
+          id: makeId('ppay'),
+          date: payment.date,
+          partyId: payment.partyId,
+          amountPaise: safePaise,
+          mode: payment.mode,
+          note: payment.note?.trim() || undefined,
+          createdAt: now,
+          updatedAt: now,
+        };
+        return {
+          ...prev,
+          updatedAt: now,
+          partyPayments: [entry, ...(prev.partyPayments ?? [])],
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'parties',
+            action: 'create',
+            entityType: 'party_payment',
+            entityId: entry.id,
+            actor: currentUser?.username,
+            summary: `Party payment Rs.${(safePaise / 100).toFixed(2)} from ${party?.name ?? payment.partyId}`,
+          }),
+        };
+      });
+      return true;
+    },
+    [currentUser?.username]
+  );
+
+  const deletePartyPayment = useCallback(
+    (paymentId: string) => {
+      const target = (db.partyPayments ?? []).find((p) => p.id === paymentId);
+      if (!target) return;
+      mutateWithScopedUndo(
+        `Deleted party payment Rs.${(target.amountPaise / 100).toFixed(2)}`,
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          partyPayments: (prev.partyPayments ?? []).filter((p) => p.id !== paymentId),
+        }),
+        (prev) => ({
+          ...prev,
+          partyPayments: mergeMissingById(prev.partyPayments ?? [], [target]),
+        }),
+        'warning'
+      );
+    },
+    [db.partyPayments, mutateWithScopedUndo]
+  );
+
+  // ---------------- SCHEMA V6: STANDALONE RETURNS LOG ----------------
+  const upsertReturnLog = useCallback(
+    (entry: {
+      id?: string;
+      date: string;
+      sourceType: ReturnSourceType;
+      sourceId: string;
+      publicationId: string;
+      quantity: number;
+      notes?: string;
+    }): { ok: boolean; error?: string } => {
+      if (!entry.sourceId || !entry.publicationId) {
+        return { ok: false, error: 'Source and Newspaper are required.' };
+      }
+      if (!Number.isFinite(entry.quantity) || !Number.isInteger(entry.quantity) || entry.quantity < 0) {
+        return { ok: false, error: 'Returned quantity must be a whole number >= 0.' };
+      }
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const list = prev.returnLogs ?? [];
+        const match = entry.id
+          ? list.find((r) => r.id === entry.id)
+          : list.find(
+              (r) =>
+                r.date === entry.date &&
+                r.sourceType === entry.sourceType &&
+                r.sourceId === entry.sourceId &&
+                r.publicationId === entry.publicationId
+            );
+        const retained = list.filter((r) => (match ? r.id !== match.id : true));
+        const returnLogs: ReturnLogEntry[] =
+          entry.quantity === 0
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: match?.id ?? entry.id ?? makeId('rlog'),
+                  date: entry.date,
+                  sourceType: entry.sourceType,
+                  sourceId: entry.sourceId,
+                  publicationId: entry.publicationId,
+                  quantity: entry.quantity,
+                  notes: entry.notes?.trim() || undefined,
+                  updatedAt: now,
+                },
+              ];
+        return {
+          ...prev,
+          updatedAt: now,
+          returnLogs,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'returns',
+            action: entry.quantity === 0 ? 'delete' : match ? 'update' : 'create',
+            entityType: 'return_log',
+            entityId: match?.id ?? `${entry.date}:${entry.sourceType}:${entry.sourceId}:${entry.publicationId}`,
+            actor: currentUser?.username,
+            summary: `Return log (${entry.sourceType}) qty ${entry.quantity} on ${entry.date}.`,
+          }),
+        };
+      });
+      return { ok: true };
+    },
+    [currentUser?.username]
+  );
+
+  const deleteReturnLog = useCallback(
+    (returnId: string) => {
+      const target = (db.returnLogs ?? []).find((r) => r.id === returnId);
+      if (!target) return;
+      mutateWithScopedUndo(
+        'Deleted return entry',
+        (prev) => ({
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          returnLogs: (prev.returnLogs ?? []).filter((r) => r.id !== returnId),
+        }),
+        (prev) => ({
+          ...prev,
+          returnLogs: mergeMissingById(prev.returnLogs ?? [], [target]),
+        }),
+        'warning'
+      );
+    },
+    [db.returnLogs, mutateWithScopedUndo]
+  );
+
+  // ---------------- SCHEMA V6: MONTHLY BILLING & SETTLEMENT ----------------
+  const generateAllMonthlyBills = useCallback(
+    (monthISO: string): { createdCount: number; rolledOverCount: number } => {
+      const now = new Date().toISOString();
+      const preview = buildOrRolloverMonthlyBills({ monthISO, db, nowISO: now });
+      setDb((prev) => {
+        const res = buildOrRolloverMonthlyBills({ monthISO, db: prev, nowISO: now });
+        return {
+          ...prev,
+          updatedAt: now,
+          monthlyBills: res.monthlyBills,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: 'create',
+            entityType: 'monthly_bills_batch',
+            entityId: monthISO,
+            actor: currentUser?.username,
+            summary: `Generated ${res.createdCount} monthly bill(s) for ${monthISO} (${res.rolledOverCount} rolled over).`,
+          }),
+        };
+      });
+      return { createdCount: preview.createdCount, rolledOverCount: preview.rolledOverCount };
+    },
+    [currentUser?.username, db]
+  );
+
+  const generateCustomerMonthlyBill = useCallback(
+    (monthISO: string, customerId: string): MonthlyBillRecord | null => {
+      const now = new Date().toISOString();
+      const preview = buildOrRolloverMonthlyBills({
+        monthISO,
+        customerIds: [customerId],
+        db,
+        nowISO: now,
+      });
+      const generated =
+        preview.monthlyBills.find((b) => b.monthISO === monthISO && b.customerId === customerId) ??
+        null;
+      setDb((prev) => {
+        const res = buildOrRolloverMonthlyBills({
+          monthISO,
+          customerIds: [customerId],
+          db: prev,
+          nowISO: now,
+        });
+        return {
+          ...prev,
+          updatedAt: now,
+          monthlyBills: res.monthlyBills,
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: 'create',
+            entityType: 'monthly_bill',
+            entityId: `${monthISO}:${customerId}`,
+            actor: currentUser?.username,
+            summary: `Generated bill for customer ${generated?.customerName ?? customerId} (${monthISO}).`,
+          }),
+        };
+      });
+      return generated;
+    },
+    [currentUser?.username, db]
+  );
+
+  const updateMonthlyBillServiceCharge = useCallback(
+    (billId: string, serviceChargePaise: Paise) => {
+      const now = new Date().toISOString();
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: now,
+        monthlyBills: (prev.monthlyBills ?? []).map((b) =>
+          b.id === billId ? recalculateMonthlyBillRecord(b, { serviceChargePaise }, now) : b
+        ),
+      }));
+    },
+    []
+  );
+
+  const recordMonthlyBillPayment = useCallback(
+    (params: {
+      billId: string;
+      amountPaise: Paise;
+      mode: PaymentMode;
+      date: string;
+      note?: string;
+      collectedByEmployeeId?: string;
+    }): boolean => {
+      const safePaise = Math.max(0, Math.trunc(params.amountPaise));
+      if (safePaise <= 0) return false;
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const bill = (prev.monthlyBills ?? []).find((b) => b.id === params.billId);
+        if (!bill || bill.status === 'ROLLED_OVER') return prev;
+
+        const customer = prev.parties.find((p) => p.id === bill.customerId);
+        const resolvedEmp = customer
+          ? resolveAssignedEmployee(customer, prev.employees)
+          : undefined;
+        const empId =
+          params.collectedByEmployeeId ?? bill.assignedEmployeeId ?? resolvedEmp?.id;
+
+        const payEntry: PaymentEntry = {
+          id: makeId('pay'),
+          date: params.date,
+          partyId: bill.customerId,
+          amountPaise: safePaise,
+          mode: params.mode,
+          note: params.note?.trim() || `Bill ${bill.monthISO}`,
+          monthlyBillId: bill.id,
+          collectedByEmployeeId: empId,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const updatedBill = recalculateMonthlyBillRecord(
+          bill,
+          {
+            paidAmountPaise: bill.paidAmountPaise + safePaise,
+            paidAt: now,
+            collectedByEmployeeId: empId,
+          },
+          now
+        );
+
+        return {
+          ...prev,
+          updatedAt: now,
+          payments: [payEntry, ...prev.payments],
+          monthlyBills: (prev.monthlyBills ?? []).map((b) =>
+            b.id === bill.id ? updatedBill : b
+          ),
+          auditLogs: appendAudit(prev.auditLogs, {
+            screen: 'bills',
+            action: 'update',
+            entityType: 'monthly_bill_payment',
+            entityId: bill.id,
+            actor: currentUser?.username,
+            summary: `Collected Rs.${(safePaise / 100).toFixed(2)} on ${bill.monthISO} bill for ${bill.customerName} (${updatedBill.status}).`,
+          }),
+        };
+      });
+      return true;
+    },
+    [currentUser?.username]
+  );
+
+  const markMonthlyBillPaid = useCallback(
+    (
+      billId: string,
+      opts?: {
+        mode?: PaymentMode;
+        date?: string;
+        note?: string;
+        collectedByEmployeeId?: string;
+      }
+    ): boolean => {
+      const target = (db.monthlyBills ?? []).find((b) => b.id === billId);
+      if (!target || target.status === 'ROLLED_OVER') return false;
+      const settleDate = opts?.date ?? selectedDate;
+      const remaining = Math.max(0, target.balanceDuePaise);
+      if (remaining > 0) {
+        return recordMonthlyBillPayment({
+          billId,
+          amountPaise: remaining,
+          mode: opts?.mode ?? 'cash',
+          date: settleDate,
+          note: opts?.note ?? `Settled ${target.monthISO} Bill`,
+          collectedByEmployeeId: opts?.collectedByEmployeeId,
+        });
+      }
+      const now = new Date().toISOString();
+      setDb((prev) => ({
+        ...prev,
+        updatedAt: now,
+        monthlyBills: (prev.monthlyBills ?? []).map((b) =>
+          b.id === billId
+            ? recalculateMonthlyBillRecord(
+                b,
+                {
+                  status: 'PAID',
+                  paidAt: now,
+                  collectedByEmployeeId: opts?.collectedByEmployeeId ?? b.assignedEmployeeId,
+                },
+                now
+              )
+            : b
+        ),
+      }));
+      return true;
+    },
+    [db.monthlyBills, recordMonthlyBillPayment, selectedDate]
+  );
+
   // ---------------- PAYMENTS ----------------
   const addPayment = useCallback(
     (payment: Omit<PaymentEntry, 'id' | 'createdAt'>): boolean => {
@@ -2209,12 +2937,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (entry: Omit<CashBookEntry, 'id' | 'createdAt'>): boolean => {
       const safePaise = Math.max(0, Math.trunc(entry.amountPaise));
       if (safePaise <= 0) return false;
+      const headKey = (entry.headName ?? entry.headId ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
       const normDesc = entry.description.trim().toLowerCase().replace(/\s+/g, ' ');
       const isDuplicate = db.cashEntries.some(
         (c) =>
           c.date === entry.date &&
           c.type === entry.type &&
-          c.headId === entry.headId &&
+          (c.headName ?? c.headId ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === headKey &&
           c.amountPaise === safePaise &&
           c.description.trim().toLowerCase().replace(/\s+/g, ' ') === normDesc
       );
@@ -2224,7 +2953,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const now = new Date().toISOString();
       setDb((prev) => {
-        const next: CashBookEntry = { ...entry, amountPaise: safePaise, id: makeId('cb'), createdAt: now };
+        const cleanHeadName = entry.headName?.trim();
+        const next: CashBookEntry = {
+          ...entry,
+          headId: entry.headId ?? '',
+          headName: cleanHeadName,
+          source: entry.source ?? 'manual',
+          amountPaise: safePaise,
+          id: makeId('cb'),
+          createdAt: now,
+          updatedAt: now,
+        };
         return {
           ...prev,
           updatedAt: now,
@@ -2235,7 +2974,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             entityType: 'cash_entry',
             entityId: next.id,
             actor: currentUser?.username,
-            summary: `Cash ${entry.type} Rs.${(safePaise / 100).toFixed(2)} on ${entry.date}: ${entry.description}`,
+            summary: `Cash ${entry.type}${cleanHeadName ? ` [${cleanHeadName}]` : ''} Rs.${(safePaise / 100).toFixed(2)} on ${entry.date}: ${entry.description}`,
           }),
         };
       });
@@ -2246,10 +2985,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateCashEntry = useCallback(
     (entry: CashBookEntry): boolean => {
+      if (entry.source === 'purchase_sales') {
+        notify('Purchase synced income updates automatically from the Purchase screen.', 'info');
+        return false;
+      }
+      const now = new Date().toISOString();
       setDb((prev) => ({
         ...prev,
-        updatedAt: new Date().toISOString(),
-        cashEntries: prev.cashEntries.map((c) => (c.id === entry.id ? entry : c)),
+        updatedAt: now,
+        cashEntries: prev.cashEntries.map((c) =>
+          c.id === entry.id ? { ...entry, headName: entry.headName?.trim(), updatedAt: now } : c
+        ),
         auditLogs: appendAudit(prev.auditLogs, {
           screen: 'cashbook',
           action: 'update',
@@ -2261,13 +3007,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       return true;
     },
-    [currentUser?.username]
+    [currentUser?.username, notify]
   );
 
   const deleteCashEntry = useCallback(
     (entryId: string) => {
       const target = db.cashEntries.find((c) => c.id === entryId);
       if (!target) return;
+      if (target.source === 'purchase_sales') {
+        notify('Purchase synced income is controlled by Purchase entries and cannot be deleted manually.', 'warning');
+        return;
+      }
       mutateWithScopedUndo(
         `Deleted cash entry: ${target.description}`,
         (prev) => ({
@@ -3328,6 +4078,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEmployeeSupplyQty,
     setEmployeeReturnQty,
     clearDayEmployeeSupplies,
+    setEmployeeActualSales,
+    addEmployeeByName,
+    upsertCommissionParty,
+    deleteCommissionParty,
+    setPartyBulkSupplyQty,
+    addPartyPayment,
+    deletePartyPayment,
+    upsertReturnLog,
+    deleteReturnLog,
+    generateAllMonthlyBills,
+    generateCustomerMonthlyBill,
+    updateMonthlyBillServiceCharge,
+    markMonthlyBillPaid,
+    recordMonthlyBillPayment,
     setSupplyQty,
     batchSetSupplies,
     clearDaySupplies,

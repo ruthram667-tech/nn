@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import {
-  computeAllPartyBillsForDate,
   computeCashBookOpeningForDate,
   computeCashBookSummary,
   computeEmployeeCollections,
   computeEmployeeDailySupplyReport,
   computeExtrasSummary,
+  computeMonthlyCustomerBill,
   computePartyStatement,
   computeProfitSummary,
   computePublicationSalesRange,
@@ -77,10 +77,42 @@ export const ReportsScreen: React.FC = () => {
       ),
     [selectedDate, db]
   );
-  const allBillsToday = useMemo(
-    () => computeAllPartyBillsForDate(selectedDate, db),
-    [selectedDate, db]
-  );
+  const unifiedMonthlyBillRows = useMemo(() => {
+    const activeMonth = fromDate.slice(0, 7);
+    const persistedByCust = new Map(
+      (db.monthlyBills ?? [])
+        .filter((b) => !b.deletedAt && b.monthISO === activeMonth)
+        .map((b) => [b.customerId, b])
+    );
+    return parties.map((party) => {
+      const persisted = persistedByCust.get(party.id);
+      if (persisted) {
+        return {
+          party,
+          copies: persisted.items.reduce(
+            (s, it) => s + it.dailyQty * (it.billedDays ?? it.daysInMonth),
+            0
+          ),
+          prevBalancePaise: persisted.previousUnpaidCarryOverPaise,
+          netBillPaise: persisted.currentMonthChargePaise,
+          paidPaise: persisted.paidAmountPaise,
+          closingDuePaise:
+            persisted.status === 'ROLLED_OVER' ? 0 : Math.max(0, persisted.balanceDuePaise),
+          status: persisted.status,
+        };
+      }
+      const computed = computeMonthlyCustomerBill(party, activeMonth, db);
+      return {
+        party,
+        copies: computed.totalBilledCopies,
+        prevBalancePaise: computed.previousBalancePaise,
+        netBillPaise: computed.netBillPaise,
+        paidPaise: computed.paidPaise,
+        closingDuePaise: Math.max(0, computed.closingBalancePaise),
+        status: computed.closingBalancePaise <= 0 && computed.paidPaise > 0 ? 'PAID' : 'PENDING',
+      };
+    });
+  }, [db, fromDate, parties]);
   const activeParty = parties.find((p) => p.id === partyId) ?? parties[0];
   const statement = useMemo(
     () => (activeParty ? computePartyStatement(activeParty, fromDate, toDate, db) : null),
@@ -189,28 +221,26 @@ export const ReportsScreen: React.FC = () => {
         ];
       case 'monthly_bill':
         return [
-          ['Party', 'Copies', 'Total Net', 'Total Paid', 'Closing Due'],
-          ...parties.map((party) => {
-            const st = computePartyStatement(party, fromDate, toDate, db);
-            return [
-              partyLabel(party),
-              st.totalSuppliedQty,
-              st.totalNetPaise / 100,
-              st.totalPaidPaise / 100,
-              st.closingBalancePaise / 100,
-            ];
-          }),
+          ['Customer', 'Copies', 'Current Charge (Rs)', 'Prev Unpaid (Rs)', 'Paid (Rs)', 'Closing Due (Rs)'],
+          ...unifiedMonthlyBillRows.map((r) => [
+            partyLabel(r.party),
+            r.copies,
+            r.netBillPaise / 100,
+            r.prevBalancePaise / 100,
+            r.paidPaise / 100,
+            r.closingDuePaise / 100,
+          ]),
         ];
       case 'outstanding_list':
         return [
-          ['Party', 'Area', 'Opening Balance', 'Net Bill', 'Paid', 'Closing Due'],
-          ...allBillsToday.map((b) => [
-            partyLabel(b.party),
-            b.party.area,
-            b.previousBalancePaise / 100,
-            b.netPaise / 100,
-            b.paidPaise / 100,
-            b.newBalancePaise / 100,
+          ['Customer', 'Area', 'Opening Balance', 'Current Charge', 'Paid', 'Closing Due'],
+          ...unifiedMonthlyBillRows.map((r) => [
+            partyLabel(r.party),
+            r.party.area,
+            r.prevBalancePaise / 100,
+            r.netBillPaise / 100,
+            r.paidPaise / 100,
+            r.closingDuePaise / 100,
           ]),
         ];
       case 'publication_sales':
@@ -239,7 +269,7 @@ export const ReportsScreen: React.FC = () => {
           ...cashFiltered.map((c) => [
             formatDateIN(c.date),
             c.type,
-            headMap.get(c.headId) ?? c.headId,
+            c.headName || headMap.get(c.headId) || c.headId || 'General',
             c.description,
             c.amountPaise / 100,
           ]),
@@ -577,26 +607,23 @@ export const ReportsScreen: React.FC = () => {
             <table className="w-full text-base">
               <thead className="bg-[var(--bg-app)] text-sm font-bold">
                 <tr>
-                  <th className="px-4 py-2.5 text-left">Party</th>
+                  <th className="px-4 py-2.5 text-left">Customer</th>
                   <th className="px-3 py-2.5 text-right">Copies</th>
-                  <th className="px-3 py-2.5 text-right">Net Bill</th>
+                  <th className="px-3 py-2.5 text-right">Current Charge</th>
                   <th className="px-3 py-2.5 text-right">Paid</th>
                   <th className="px-4 py-2.5 text-right">Closing Due</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
-                {parties.map((party) => {
-                  const st = computePartyStatement(party, fromDate, toDate, db);
-                  return (
-                    <tr key={party.id}>
-                      <td className="px-4 py-2 font-semibold">{partyLabel(party)}</td>
-                      <td className="tabular-nums px-3 py-2 text-right">{formatQty(st.totalSuppliedQty)}</td>
-                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(st.totalNetPaise)}</td>
-                      <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(st.totalPaidPaise)}</td>
-                      <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(st.closingBalancePaise)}</td>
-                    </tr>
-                  );
-                })}
+                {unifiedMonthlyBillRows.map((r) => (
+                  <tr key={r.party.id}>
+                    <td className="px-4 py-2 font-semibold">{partyLabel(r.party)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right">{formatQty(r.copies)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.netBillPaise)}</td>
+                    <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(r.paidPaise)}</td>
+                    <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(r.closingDuePaise)}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           )}
@@ -605,26 +632,26 @@ export const ReportsScreen: React.FC = () => {
             <table className="w-full text-base">
               <thead className="bg-[var(--bg-app)] text-sm font-bold">
                 <tr>
-                  <th className="px-4 py-2.5 text-left">Party</th>
+                  <th className="px-4 py-2.5 text-left">Customer</th>
                   <th className="px-3 py-2.5 text-left">Area</th>
                   <th className="px-3 py-2.5 text-right">Opening</th>
-                  <th className="px-3 py-2.5 text-right">Net Bill</th>
+                  <th className="px-3 py-2.5 text-right">Current Charge</th>
                   <th className="px-3 py-2.5 text-right">Paid</th>
                   <th className="px-4 py-2.5 text-right">Closing Due</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-ledger)]">
-                {allBillsToday
+                {unifiedMonthlyBillRows
                   .slice()
-                  .sort((a, b) => b.newBalancePaise - a.newBalancePaise)
-                  .map((b) => (
-                    <tr key={b.party.id}>
-                      <td className="px-4 py-2 font-semibold">{partyLabel(b.party)}</td>
-                      <td className="px-3 py-2 text-[var(--ink-muted)]">{b.party.area || '—'}</td>
-                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(b.previousBalancePaise)}</td>
-                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(b.netPaise)}</td>
-                      <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(b.paidPaise)}</td>
-                      <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(b.newBalancePaise)}</td>
+                  .sort((a, b) => b.closingDuePaise - a.closingDuePaise)
+                  .map((r) => (
+                    <tr key={r.party.id}>
+                      <td className="px-4 py-2 font-semibold">{partyLabel(r.party)}</td>
+                      <td className="px-3 py-2 text-[var(--ink-muted)]">{r.party.area || '—'}</td>
+                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.prevBalancePaise)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right">{formatINR(r.netBillPaise)}</td>
+                      <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">{formatINR(r.paidPaise)}</td>
+                      <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--accent-due)]">{formatINR(r.closingDuePaise)}</td>
                     </tr>
                   ))}
               </tbody>
@@ -687,7 +714,7 @@ export const ReportsScreen: React.FC = () => {
                   return (
                     <tr key={c.id}>
                       <td className="tabular-nums px-4 py-2">{formatDateIN(c.date)}</td>
-                      <td className="px-3 py-2">{head ? headLabel(head) : c.headId}</td>
+                      <td className="px-3 py-2">{c.headName || (head ? headLabel(head) : c.headId || 'General')}</td>
                       <td className="px-3 py-2">{c.description}</td>
                       <td className="tabular-nums px-3 py-2 text-right text-[var(--accent-in)]">
                         {c.type === 'income' ? formatINR(c.amountPaise) : '—'}
