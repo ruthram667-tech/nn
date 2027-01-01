@@ -258,12 +258,20 @@ export const CustomersScreen: React.FC = () => {
 
   const handleDelete = (party: Party) => {
     if (!isOwner) return;
+    const label = partyLabel(party);
     const check = canDeleteCustomer(currentUser?.role, party.id, db);
     if (!check.ok) {
-      notify(check.error ?? 'Cannot delete this customer.', 'warning');
+      if (
+        !window.confirm(
+          `"${label}" has existing history.\n\nDelete "${label}" along with its linked records? (You can Undo immediately after if needed.)`
+        )
+      ) {
+        return;
+      }
+      deleteParty(party.id, { force: true });
       return;
     }
-    if (!window.confirm(`Delete customer "${partyLabel(party)}"?`)) return;
+    if (!window.confirm(`Delete customer "${label}"?`)) return;
     deleteParty(party.id);
   };
 
@@ -897,27 +905,20 @@ export const CustomersScreen: React.FC = () => {
                                 }`}
                               />
                             </Button>
-                            {/* Delete hidden completely for Staff; Owner blocked if history exists */}
+                            {/* Delete hidden for Staff; always clickable for Owner */}
                             {isOwner && (
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                disabled={!deleteCheck.ok}
                                 onClick={() => handleDelete(party)}
                                 aria-label={`Delete ${label}`}
                                 title={
                                   deleteCheck.ok
                                     ? 'Delete customer'
-                                    : deleteCheck.error
+                                    : `${deleteCheck.error} Click to confirm force delete.`
                                 }
                               >
-                                <Trash2
-                                  className={`h-4 w-4 ${
-                                    deleteCheck.ok
-                                      ? 'text-[var(--accent-due)]'
-                                      : 'text-[var(--ink-muted)]'
-                                  }`}
-                                />
+                                <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
                               </Button>
                             )}
                           </div>

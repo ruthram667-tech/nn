@@ -295,7 +295,7 @@ interface AppContextValue {
   deleteRateRule: (ruleId: string) => void;
   upsertParty: (party: Party) => void;
   batchImportCustomers: (parties: Party[], sourceLabel: string) => number;
-  deleteParty: (partyId: string) => { ok: boolean; error?: string };
+  deleteParty: (partyId: string, opts?: { force?: boolean }) => { ok: boolean; error?: string };
   toggleCustomerDaySkip: (date: string, partyId: string, note?: string) => void;
   toggleCustomerPaperSkip: (
     date: string,
@@ -3697,15 +3697,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const deleteParty = useCallback(
-    (partyId: string): { ok: boolean; error?: string } => {
+    (partyId: string, opts?: { force?: boolean }): { ok: boolean; error?: string } => {
+      if (currentUser?.role !== 'owner') {
+        const msg = 'Only the Owner can delete customers. Staff can view, add, and edit customers.';
+        notify(msg, 'warning');
+        return { ok: false, error: msg };
+      }
       const target = db.parties.find((p) => p.id === partyId);
       if (!target) return { ok: false, error: 'Customer not found.' };
 
       const guard = canDeleteCustomer(currentUser?.role, partyId, db);
-      if (!guard.ok) {
+      if (!guard.ok && !opts?.force) {
         notify(guard.error ?? 'Cannot delete this customer.', 'warning');
         return guard;
       }
+
+      const removedSupplies = opts?.force ? db.supplies.filter((s) => s.partyId === partyId) : [];
+      const removedReturns = opts?.force ? db.returns.filter((r) => r.partyId === partyId) : [];
+      const removedPayments = opts?.force ? db.payments.filter((p) => p.partyId === partyId) : [];
+      const removedExtras = opts?.force ? (db.extras ?? []).filter((e) => e.partyId === partyId) : [];
+      const removedSkips = opts?.force ? (db.skippedDeliveries ?? []).filter((sk) => sk.partyId === partyId) : [];
+      const removedBills = opts?.force ? (db.monthlyBills ?? []).filter((b) => b.customerId === partyId) : [];
 
       mutateWithScopedUndo(
         `Deleted customer "${target.nameEn}"`,
@@ -3713,24 +3725,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev,
           updatedAt: new Date().toISOString(),
           parties: prev.parties.filter((p) => p.id !== partyId),
+          ...(opts?.force
+            ? {
+                supplies: prev.supplies.filter((s) => s.partyId !== partyId),
+                returns: prev.returns.filter((r) => r.partyId !== partyId),
+                payments: prev.payments.filter((p) => p.partyId !== partyId),
+                extras: (prev.extras ?? []).filter((e) => e.partyId !== partyId),
+                skippedDeliveries: (prev.skippedDeliveries ?? []).filter((sk) => sk.partyId !== partyId),
+                monthlyBills: (prev.monthlyBills ?? []).filter((b) => b.customerId !== partyId),
+              }
+            : {}),
           auditLogs: appendAudit(prev.auditLogs, {
             screen: 'customers',
             action: 'delete',
             entityType: 'party',
             entityId: partyId,
             actor: currentUser?.username,
-            summary: `Deleted customer: ${target.nameEn}`,
+            summary: `Deleted customer: ${target.nameEn}${opts?.force ? ' (with history)' : ''}`,
           }),
         }),
         (prev) => ({
           ...prev,
           parties: mergeMissingById(prev.parties, [target]),
+          ...(opts?.force
+            ? {
+                supplies: mergeMissingById(prev.supplies, removedSupplies),
+                returns: mergeMissingById(prev.returns, removedReturns),
+                payments: mergeMissingById(prev.payments, removedPayments),
+                extras: mergeMissingById(prev.extras ?? [], removedExtras),
+                skippedDeliveries: mergeMissingById(prev.skippedDeliveries ?? [], removedSkips),
+                monthlyBills: mergeMissingById(prev.monthlyBills ?? [], removedBills),
+              }
+            : {}),
         }),
         'warning'
       );
       return { ok: true };
     },
-    [currentUser?.role, currentUser?.username, db, mutateWithScopedUndo, notify]
+    [
+      currentUser?.role,
+      currentUser?.username,
+      db,
+      mutateWithScopedUndo,
+      notify,
+    ]
   );
 
   const toggleCustomerDaySkip = useCallback(
