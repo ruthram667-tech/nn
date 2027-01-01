@@ -638,12 +638,12 @@ export const AuthScreen: React.FC = () => {
                       ? 'Create Cloud Agency'
                       : cloudTab === 'forgot'
                       ? 'Reset Password'
-                      : db.settings.agencyNameEn || 'UnitaryX Invoice'
+                      : 'UnitaryX Invoice'
                     : localMode === 'signup'
                     ? 'Create Account'
                     : localMode === 'recover'
                     ? 'Reset Owner Password'
-                    : db.settings.agencyNameEn || 'UnitaryX Invoice'}
+                    : 'UnitaryX Invoice'}
                 </h1>
                 <p className="text-xs text-[var(--ink-secondary)]">
                   {showingCloud
@@ -1043,7 +1043,7 @@ export const AuthScreen: React.FC = () => {
                         autoComplete="username"
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
-                        placeholder="e.g. kaviya"
+                        placeholder="Enter username"
                         className="mt-1 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-normal text-[var(--ink-primary)]"
                       />
                     </label>

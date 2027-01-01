@@ -155,7 +155,7 @@ const AppShell: React.FC = () => {
   const weekday = weekdayLabel(getWeekdayFromISO(selectedDate));
   const todayISO = getTodayISO();
   const activeMeta = HUB_MODULES.find((m) => m.id === activeScreen);
-  const agencyName = cloudSession?.agencyName || db.settings.agencyNameEn || STRINGS.appName;
+  const agencyName = STRINGS.appName;
 
   const renderScreen = () => {
     // Hard RBAC guard so Staff cannot open owner-only screens

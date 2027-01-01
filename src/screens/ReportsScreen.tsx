@@ -213,7 +213,7 @@ export const ReportsScreen: React.FC = () => {
     switch (reportId) {
       case 'daily_summary': {
         const rows: Array<Array<string | number>> = [
-          [`Daily Summary (${formatDateIN(selectedDate)})`, db.settings.agencyNameEn || 'UnitaryX Invoice'],
+          [`Daily Summary (${formatDateIN(selectedDate)})`, STRINGS.appName],
           [],
         ];
         if (includeSections.purchase) {
@@ -674,7 +674,7 @@ export const ReportsScreen: React.FC = () => {
             {STRINGS.reports[reportId]}
           </div>
           <div className="text-xs text-[var(--ink-secondary)]">
-            {db.settings.agencyNameEn || 'UnitaryX Invoice'} •{' '}
+            {STRINGS.appName} •{' '}
             {reportId === 'salary_sheet'
               ? monthISO
               : usesRange

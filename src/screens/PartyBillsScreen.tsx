@@ -559,7 +559,7 @@ export const PartyBillsScreen: React.FC = () => {
                   <div className="print-surface thermal-preview-box thermal-receipt">
                     <div className="border-b border-dashed border-[var(--border-strong)] pb-2 text-center">
                       <div className="text-sm font-bold">
-                        {db.settings.agencyNameEn || STRINGS.appName}
+                        {STRINGS.appName}
                       </div>
                       <div className="text-[11px]">{partyLabel(activeCustomer)}</div>
                       <div className="text-[11px] text-[var(--ink-muted)]">
@@ -630,7 +630,7 @@ export const PartyBillsScreen: React.FC = () => {
                         {partyLabel(activeCustomer)}
                       </div>
                       <div className="text-xs text-[var(--ink-secondary)]">
-                        {db.settings.agencyNameEn || STRINGS.appName} • {monthISO} ({daysInMonth} days)
+                        {STRINGS.appName} • {monthISO} ({daysInMonth} days)
                         {activePersistedBill?.rolledOverFromMonth &&
                           prevCarry > 0 &&
                           ` • ${activePersistedBill.rolledOverFromMonth} Unpaid`}

@@ -376,7 +376,7 @@ export const PurchaseScreen: React.FC = () => {
 
       <div className="print-only mb-3">
         <h2 className="text-lg font-bold">
-          {db.settings.agencyNameEn} — {STRINGS.purchase.title} ({formatDateIN(selectedDate)})
+          {STRINGS.appName} — {STRINGS.purchase.title} ({formatDateIN(selectedDate)})
         </h2>
       </div>
 
