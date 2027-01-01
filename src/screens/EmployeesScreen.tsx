@@ -2,7 +2,9 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CalendarCheck,
+  CheckCircle2,
   ChevronRight,
+  Clock,
   Eye,
   FileText,
   IndianRupee,
@@ -15,17 +17,19 @@ import {
 } from 'lucide-react';
 import {
   computeEmployeeDirectoryStats,
+  computeEmployeePendingLedger,
   computeSalarySheet,
   formatDateIN,
   matchCustomersForEmployee,
 } from '../domain/calculations';
+import { pubLabel } from '../i18n/strings';
 import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type { Employee, EmployeeRole, SalaryType } from '../domain/types';
 import { getTodayISO } from '../db/storage';
 import { useApp } from '../state/AppContext';
 import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
 
-type EmpTab = 'directory' | 'attendance' | 'advances' | 'salary';
+type EmpTab = 'directory' | 'attendance' | 'advances' | 'pending' | 'salary';
 
 export const EmployeesScreen: React.FC = () => {
   const {
@@ -38,6 +42,9 @@ export const EmployeesScreen: React.FC = () => {
     addSalaryAdvance,
     deleteSalaryAdvance,
     updateSettings,
+    setEmployeeActualSales,
+    setEmployeePendingAmount,
+    markEmployeePendingPaid,
     generateCustomerMonthlyBill,
     setActiveScreen,
     notify,
@@ -60,6 +67,12 @@ export const EmployeesScreen: React.FC = () => {
   const [selectedAdvEmp, setSelectedAdvEmp] = useState(db.employees[0]?.id ?? '');
   const [advAmount, setAdvAmount] = useState('');
   const [advNote, setAdvNote] = useState('');
+  const [pendingStatusFilter, setPendingStatusFilter] = useState<'pending' | 'paid'>('pending');
+  const [pendingEmpFilter, setPendingEmpFilter] = useState('');
+  const [pendDate, setPendDate] = useState(selectedDate);
+  const [pendEmpId, setPendEmpId] = useState(db.employees[0]?.id ?? '');
+  const [pendPubId, setPendPubId] = useState(db.publications[0]?.id ?? '');
+  const [pendAmount, setPendAmount] = useState('');
   const [monthISO, setMonthISO] = useState(selectedDate.slice(0, 7));
 
   const currentMonthISO = selectedDate.slice(0, 7);
@@ -68,6 +81,24 @@ export const EmployeesScreen: React.FC = () => {
     () => (db.employees ?? []).filter((e) => e.active && !e.deletedAt),
     [db.employees]
   );
+
+  const activePubs = useMemo(
+    () =>
+      [...(db.publications ?? [])]
+        .filter((p) => p.active && !p.deletedAt)
+        .sort((a, b) => a.sortOrder - b.sortOrder),
+    [db.publications]
+  );
+
+  const pendingLedger = useMemo(() => computeEmployeePendingLedger(db), [db]);
+
+  const visiblePendingRows = useMemo(() => {
+    const source =
+      pendingStatusFilter === 'pending' ? pendingLedger.pendingRows : pendingLedger.paidRows;
+    return pendingEmpFilter
+      ? source.filter((r) => r.employee.id === pendingEmpFilter)
+      : source;
+  }, [pendingEmpFilter, pendingLedger, pendingStatusFilter]);
 
   const directoryStats = useMemo(
     () => computeEmployeeDirectoryStats(selectedDate, db),
@@ -370,6 +401,7 @@ export const EmployeesScreen: React.FC = () => {
                 ['directory', Users, 'Staff List'],
                 ['attendance', CalendarCheck, 'Attendance'],
                 ['advances', IndianRupee, 'Advances'],
+                ['pending', Clock, 'Pending Amount'],
                 ['salary', IndianRupee, 'Salary Sheet'],
               ] as Array<[EmpTab, typeof Users, string]>
             ).map(([id, Icon, label]) => (
@@ -381,6 +413,11 @@ export const EmployeesScreen: React.FC = () => {
               >
                 <Icon className="h-4 w-4" />
                 {label}
+                {id === 'pending' && pendingLedger.pendingRows.length > 0 && (
+                  <span className="ml-1 inline-flex items-center rounded-full bg-[var(--status-due-bg)] px-1.5 py-0.2 text-[11px] font-bold text-[var(--status-due-ink)]">
+                    {pendingLedger.pendingRows.length}
+                  </span>
+                )}
               </Button>
             ))}
           </div>
@@ -795,6 +832,283 @@ export const EmployeesScreen: React.FC = () => {
                   })}
                 </tbody>
               </table>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {tab === 'pending' && (
+        <div className="space-y-4">
+          {/* Pending Summary Strip */}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Card className="p-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+                Total Pending Amount
+              </div>
+              <div
+                className={`tabular-nums mt-1 text-2xl font-bold ${
+                  pendingLedger.totalPendingPaise > 0
+                    ? 'text-[var(--accent-due)]'
+                    : 'text-[var(--accent-in)]'
+                }`}
+              >
+                {formatINR(pendingLedger.totalPendingPaise)}
+              </div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+                Unpaid Pending Entries
+              </div>
+              <div className="tabular-nums mt-1 text-2xl font-bold text-[var(--ink-primary)]">
+                {pendingLedger.pendingRows.length}
+              </div>
+            </Card>
+            <Card className="p-4">
+              <div className="text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+                Settled (Paid) Entries
+              </div>
+              <div className="tabular-nums mt-1 text-2xl font-bold text-[var(--status-paid-ink)]">
+                {pendingLedger.paidRows.length}
+              </div>
+            </Card>
+          </div>
+
+          {/* Quick Add Manual Pending Entry */}
+          <Card className="p-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const empId = pendEmpId || activeEmployees[0]?.id;
+                const pubId = pendPubId || activePubs[0]?.id;
+                const paise = rupeesToPaise(pendAmount);
+                if (!empId || !pubId) {
+                  notify('Select both an employee and a newspaper.', 'warning');
+                  return;
+                }
+                if (paise <= 0) {
+                  notify('Enter a valid pending amount greater than ₹0.', 'warning');
+                  return;
+                }
+                const res = setEmployeePendingAmount(pendDate, empId, pubId, paise);
+                if (!res.ok) {
+                  notify(res.error ?? 'Failed to add pending entry.', 'danger');
+                  return;
+                }
+                setPendAmount('');
+                setPendingStatusFilter('pending');
+                notify('Pending amount added to employee ledger.', 'success');
+              }}
+              className="grid gap-3 sm:grid-cols-12"
+            >
+              <input
+                type="date"
+                value={pendDate}
+                onChange={(e) => e.target.value && setPendDate(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm font-medium sm:col-span-3"
+              />
+              <select
+                value={pendEmpId || activeEmployees[0]?.id || ''}
+                onChange={(e) => setPendEmpId(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium sm:col-span-3"
+              >
+                {activeEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={pendPubId || activePubs[0]?.id || ''}
+                onChange={(e) => setPendPubId(e.target.value)}
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-base font-medium sm:col-span-2"
+              >
+                {activePubs.map((pub) => (
+                  <option key={pub.id} value={pub.id}>
+                    {pubLabel(pub)}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="Pending ₹"
+                value={pendAmount}
+                onChange={(e) => setPendAmount(e.target.value)}
+                className="tabular-nums rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold sm:col-span-2"
+              />
+              <Button type="submit" variant="primary" className="sm:col-span-2">
+                Add Pending
+              </Button>
+            </form>
+          </Card>
+
+          {/* Pending vs Paid Switch & Table */}
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-3">
+              <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPendingStatusFilter('pending')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-bold transition ${
+                    pendingStatusFilter === 'pending'
+                      ? 'bg-[var(--status-due-solid)] text-white shadow-xs'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <Clock className="h-3.5 w-3.5" />
+                  Pending ({pendingLedger.pendingRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingStatusFilter('paid')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-bold transition ${
+                    pendingStatusFilter === 'paid'
+                      ? 'bg-[var(--accent-primary)] text-white shadow-xs'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Paid ({pendingLedger.paidRows.length})
+                </button>
+              </div>
+
+              <select
+                value={pendingEmpFilter}
+                onChange={(e) => setPendingEmpFilter(e.target.value)}
+                aria-label="Filter pending entries by employee"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-sm font-medium text-[var(--ink-primary)]"
+              >
+                <option value="">All Employees</option>
+                {activeEmployees.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {visiblePendingRows.length === 0 ? (
+              <EmptyState
+                title={
+                  pendingStatusFilter === 'pending'
+                    ? 'No pending employee balances!'
+                    : 'No settled / paid entries yet'
+                }
+                description={
+                  pendingStatusFilter === 'pending'
+                    ? 'Any unpaid amount from Supply Sheet or added above appears here. Marking Paid automatically removes it from Pending.'
+                    : 'Items marked as Paid from the Pending list appear here.'
+                }
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-[var(--bg-subtle)] text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                    <tr>
+                      <th className="px-4 py-2.5 text-left">Date</th>
+                      <th className="px-3 py-2.5 text-left">Employee</th>
+                      <th className="px-3 py-2.5 text-left">Newspaper</th>
+                      <th className="px-3 py-2.5 text-right">Net Copies</th>
+                      <th className="px-3 py-2.5 text-right">Expected</th>
+                      <th className="px-3 py-2.5 text-right">Collected</th>
+                      <th className="px-3 py-2.5 text-right">Pending</th>
+                      <th className="px-4 py-2.5 text-center">Status (Pending / Paid)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
+                    {visiblePendingRows.map((row) => (
+                      <tr key={row.id} className="hover:bg-[var(--bg-subtle)]/50">
+                        <td className="tabular-nums px-4 py-2.5 font-medium">
+                          {formatDateIN(row.date)}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-bold text-[var(--ink-primary)]">
+                            {row.employee.name}
+                          </div>
+                          {row.employee.area && (
+                            <div className="text-xs text-[var(--ink-muted)]">
+                              {row.employee.area}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-medium">{pubLabel(row.publication)}</td>
+                        <td className="tabular-nums px-3 py-2.5 text-right">{row.salesQty}</td>
+                        <td className="tabular-nums px-3 py-2.5 text-right">
+                          {formatINR(row.expectedSalesPaise)}
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right font-semibold text-[var(--status-paid-ink)]">
+                          {formatINR(row.actualSalesPaise)}
+                        </td>
+                        <td
+                          className={`tabular-nums px-3 py-2.5 text-right font-bold ${
+                            row.pendingPaise > 0
+                              ? 'text-[var(--accent-due)]'
+                              : 'text-[var(--status-paid-ink)]'
+                          }`}
+                        >
+                          {formatINR(row.pendingPaise)}
+                        </td>
+                        <td className="px-4 py-2.5 text-center">
+                          <div className="inline-flex rounded-md border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-0.5">
+                            <button
+                              type="button"
+                              disabled={row.status === 'pending'}
+                              onClick={() => {
+                                setEmployeeActualSales(
+                                  row.date,
+                                  row.employee.id,
+                                  row.publication.id,
+                                  0
+                                );
+                                setEmployeePendingAmount(
+                                  row.date,
+                                  row.employee.id,
+                                  row.publication.id,
+                                  row.expectedSalesPaise > 0 ? null : row.actualSalesPaise
+                                );
+                                notify(
+                                  `${row.employee.name} (${pubLabel(row.publication)}) moved back to Pending.`,
+                                  'warning'
+                                );
+                              }}
+                              className={`rounded px-2.5 py-1 text-xs font-bold transition ${
+                                row.status === 'pending'
+                                  ? 'bg-[var(--status-due-solid)] text-white'
+                                  : 'cursor-pointer text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              Pending
+                            </button>
+                            <button
+                              type="button"
+                              disabled={row.status === 'paid'}
+                              onClick={() => {
+                                markEmployeePendingPaid(
+                                  row.date,
+                                  row.employee.id,
+                                  row.publication.id
+                                );
+                                notify(
+                                  `${row.employee.name} (${pubLabel(row.publication)}) marked Paid — automatically removed from Pending.`,
+                                  'success'
+                                );
+                              }}
+                              className={`rounded px-2.5 py-1 text-xs font-bold transition ${
+                                row.status === 'paid'
+                                  ? 'bg-[var(--accent-primary)] text-white'
+                                  : 'cursor-pointer text-[var(--ink-secondary)] hover:bg-[var(--status-paid-bg)] hover:text-[var(--status-paid-ink)]'
+                              }`}
+                            >
+                              Paid
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </Card>
         </div>

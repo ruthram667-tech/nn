@@ -13,6 +13,7 @@ import {
   computeEmployeeCollections,
   computeEmployeeDailySupplyReport,
   computeEmployeeDirectoryStats,
+  computeEmployeePendingLedger,
   computeEmployeeSupplySalesComparison,
   computeEmployeeSupplySheet,
   computeMonthlyCustomerBill,
@@ -1841,5 +1842,83 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     expect(purWithAutoBalance.balanceQty).toBe(10);
     expect(purWithAutoBalance.isBalanceEdited).toBe(false);
     expect(purWithAutoBalance.salesQty).toBe(0); // 80 - 70 - 10 = 0
+  });
+
+  it('tracks Employee Pending Amount entries with Pending/Paid status and auto-removes from Pending when marked Paid', () => {
+    const db = setupAgencyFixture();
+
+    // Day 1 shortfall on Dinathanthi (₹8/copy): Supplied 10 (₹80 expected), collected ₹50 -> ₹30 Pending
+    db.employeeSupplies.push({
+      id: 'es-1',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      quantity: 10,
+      updatedAt: '',
+    });
+    db.employeeSalesLogs.push({
+      id: 'esale-1',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      actualSalesPaise: 5000, // ₹50
+      pendingAmountPaise: null,
+      updatedAt: '',
+    });
+    // Separate manual Pending entry: ₹22 on Dinamalar
+    db.employeeSalesLogs.push({
+      id: 'esale-2',
+      date: '2026-12-01',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dm',
+      actualSalesPaise: 0,
+      pendingAmountPaise: 2200, // ₹22
+      updatedAt: '',
+    });
+
+    const beforePaid = computeEmployeePendingLedger(db);
+    expect(beforePaid.pendingRows).toHaveLength(2);
+    expect(beforePaid.paidRows).toHaveLength(0);
+    expect(beforePaid.totalPendingPaise).toBe(5200); // ₹30 + ₹22 = ₹52
+
+    // Mark the Dinathanthi shortfall Paid (settling pendingAmountPaise = 0 & actualSalesPaise = expected)
+    db.employeeSalesLogs[0] = {
+      ...db.employeeSalesLogs[0],
+      actualSalesPaise: 8000,
+      pendingAmountPaise: 0,
+    };
+
+    const afterOnePaid = computeEmployeePendingLedger(db);
+    expect(afterOnePaid.pendingRows).toHaveLength(1);
+    expect(afterOnePaid.pendingRows[0].publication.id).toBe('pub-dm');
+    expect(afterOnePaid.paidRows).toHaveLength(1);
+    expect(afterOnePaid.paidRows[0].publication.id).toBe('pub-dt');
+    expect(afterOnePaid.paidRows[0].status).toBe('paid');
+    expect(afterOnePaid.paidRows[0].pendingPaise).toBe(0);
+    expect(afterOnePaid.totalPendingPaise).toBe(2200);
+
+    // Mark the manual Dinamalar entry Paid too -> automatically deleted from pendingRows
+    db.employeeSalesLogs[1] = {
+      ...db.employeeSalesLogs[1],
+      actualSalesPaise: 2200,
+      pendingAmountPaise: 0,
+    };
+    const afterAllPaid = computeEmployeePendingLedger(db);
+    expect(afterAllPaid.pendingRows).toHaveLength(0);
+    expect(afterAllPaid.paidRows).toHaveLength(2);
+    expect(afterAllPaid.totalPendingPaise).toBe(0);
+    expect(afterAllPaid.totalPaidPaise).toBe(10200); // ₹80 + ₹22 = ₹102
+
+    // Day 2 comparison has ₹0 carryover for the paid Dinathanthi entry
+    db.employeeSupplies.push({
+      id: 'es-2',
+      date: '2026-12-02',
+      employeeId: 'emp-rudra',
+      publicationId: 'pub-dt',
+      quantity: 5,
+      updatedAt: '',
+    });
+    const day2Cmp = computeEmployeeSupplySalesComparison('2026-12-02', 'pub-dt', db);
+    expect(day2Cmp.byEmployeeId['emp-rudra'].prevPendingAmountPaise).toBe(0);
   });
 });

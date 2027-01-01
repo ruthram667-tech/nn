@@ -42,9 +42,11 @@ import {
   recalculateMonthlyBillRecord,
   reconcilePurchaseSalesCashEntry,
   resolveAssignedEmployee,
+  resolveRateRule,
   validateEmployeeSupplyRow,
   validatePurchaseTally,
 } from '../domain/calculations';
+import { lineTotalPaise } from '../domain/money';
 import { canDeleteCustomer } from '../domain/customerImport';
 import { OWNER_ONLY_SCREENS, canAccessScreen } from '../domain/permissions';
 import { deduplicateBackups, deduplicateDatabase } from '../domain/deduplicate';
@@ -205,6 +207,11 @@ interface AppContextValue {
     employeeId: string,
     publicationId: string,
     pendingAmountPaise: Paise | null
+  ) => { ok: boolean; error?: string };
+  markEmployeePendingPaid: (
+    date: string,
+    employeeId: string,
+    publicationId: string
   ) => { ok: boolean; error?: string };
   addPartyByName: (name: string) => Party | null;
   renameParty: (partyId: string, newName: string) => void;
@@ -2419,6 +2426,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const markEmployeePendingPaid = useCallback(
+    (
+      date: string,
+      employeeId: string,
+      publicationId: string
+    ): { ok: boolean; error?: string } => {
+      const now = new Date().toISOString();
+      setDb((prev) => {
+        const supplied = (prev.employeeSupplies ?? [])
+          .filter(
+            (s) =>
+              !s.deletedAt &&
+              s.date === date &&
+              s.employeeId === employeeId &&
+              s.publicationId === publicationId
+          )
+          .reduce((sum, s) => sum + s.quantity, 0);
+        const returned = (prev.employeeReturns ?? [])
+          .filter(
+            (r) =>
+              !r.deletedAt &&
+              r.date === date &&
+              r.employeeId === employeeId &&
+              r.publicationId === publicationId
+          )
+          .reduce((sum, r) => sum + r.quantity, 0);
+        const salesQty = Math.max(0, supplied - returned);
+        const { rule } = resolveRateRule(publicationId, date, prev.rateRules);
+        const expectedSalesPaise = lineTotalPaise(salesQty, rule?.ratePaise ?? 0);
+
+        const existing = (prev.employeeSalesLogs ?? []).find(
+          (l) => l.date === date && l.employeeId === employeeId && l.publicationId === publicationId
+        );
+        const retained = (prev.employeeSalesLogs ?? []).filter(
+          (l) => !(l.date === date && l.employeeId === employeeId && l.publicationId === publicationId)
+        );
+        const existingPending = existing?.pendingAmountPaise ?? 0;
+        const settledActualPaise = Math.max(
+          existing?.actualSalesPaise ?? 0,
+          expectedSalesPaise > 0 ? expectedSalesPaise : existingPending
+        );
+
+        const nextEntry = {
+          id: existing?.id ?? makeId('esales'),
+          date,
+          employeeId,
+          publicationId,
+          actualSalesPaise: settledActualPaise,
+          pendingAmountPaise: 0,
+          note: existing?.note,
+          updatedAt: now,
+        };
+        return {
+          ...prev,
+          updatedAt: now,
+          employeeSalesLogs: [...retained, nextEntry],
+        };
+      });
+      return { ok: true };
+    },
+    []
+  );
+
   // ---------------- SCHEMA V6: COMMISSION PARTIES (BULK BUYERS - NO SALARY) ----------------
   const upsertCommissionParty = useCallback(
     (party: CommissionParty): { ok: boolean; error?: string } => {
@@ -4194,6 +4264,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     clearDayEmployeeSupplies,
     setEmployeeActualSales,
     setEmployeePendingAmount,
+    markEmployeePendingPaid,
     addEmployeeByName,
     upsertCommissionParty,
     deleteCommissionParty,

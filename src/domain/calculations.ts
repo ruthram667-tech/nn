@@ -2150,6 +2150,143 @@ export function computeEmployeeSupplySalesComparison(
   };
 }
 
+export type EmployeePendingStatus = 'pending' | 'paid';
+
+export interface EmployeePendingLedgerRow {
+  id: string;
+  date: string;
+  employee: Employee;
+  publication: Publication;
+  suppliedQty: number;
+  returnQty: number;
+  salesQty: number;
+  ratePaise: Paise;
+  expectedSalesPaise: Paise;
+  actualSalesPaise: Paise;
+  pendingPaise: Paise;
+  isManualPending: boolean;
+  status: EmployeePendingStatus;
+  note?: string;
+}
+
+export interface EmployeePendingLedgerSummary {
+  rows: EmployeePendingLedgerRow[];
+  pendingRows: EmployeePendingLedgerRow[];
+  paidRows: EmployeePendingLedgerRow[];
+  totalPendingPaise: Paise;
+  totalPaidPaise: Paise;
+}
+
+/**
+ * Unified Employee Pending Amount ledger across all dates.
+ * - Pending rows: pendingPaise > 0 (from daily Supply Sheet shortfall or manual Pending entries).
+ * - Once marked Paid (pendingAmountPaise = 0 and actualSalesPaise settled), pendingPaise becomes 0
+ *   and status transitions to 'paid', automatically removing the entry from pendingRows.
+ */
+export function computeEmployeePendingLedger(
+  db: LedgerDatabase
+): EmployeePendingLedgerSummary {
+  const empById = new Map((db.employees ?? []).map((e) => [e.id, e]));
+  const pubById = new Map((db.publications ?? []).map((p) => [p.id, p]));
+
+  type CellAcc = {
+    date: string;
+    employeeId: string;
+    publicationId: string;
+    suppliedQty: number;
+    returnQty: number;
+    log?: (LedgerDatabase['employeeSalesLogs'] extends Array<infer T> ? T : never);
+  };
+
+  const cells = new Map<string, CellAcc>();
+  const touch = (date: string, employeeId: string, publicationId: string): CellAcc => {
+    const k = `${date}::${employeeId}::${publicationId}`;
+    let acc = cells.get(k);
+    if (!acc) {
+      acc = { date, employeeId, publicationId, suppliedQty: 0, returnQty: 0 };
+      cells.set(k, acc);
+    }
+    return acc;
+  };
+
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.deletedAt || s.quantity <= 0) continue;
+    touch(s.date, s.employeeId, s.publicationId).suppliedQty += s.quantity;
+  }
+  for (const r of db.employeeReturns ?? []) {
+    if (r.deletedAt || r.quantity <= 0) continue;
+    touch(r.date, r.employeeId, r.publicationId).returnQty += r.quantity;
+  }
+  for (const l of db.employeeSalesLogs ?? []) {
+    if (l.deletedAt) continue;
+    touch(l.date, l.employeeId, l.publicationId).log = l;
+  }
+
+  const rows: EmployeePendingLedgerRow[] = [];
+  for (const [key, cell] of cells.entries()) {
+    const employee = empById.get(cell.employeeId);
+    const publication = pubById.get(cell.publicationId);
+    if (!employee || employee.deletedAt || !publication || publication.deletedAt) continue;
+
+    const { rule } = resolveRateRule(cell.publicationId, cell.date, db.rateRules);
+    const ratePaise = rule?.ratePaise ?? 0;
+    const salesQty = Math.max(0, cell.suppliedQty - cell.returnQty);
+    const expectedSalesPaise = lineTotalPaise(salesQty, ratePaise);
+    const actualSalesPaise = cell.log ? Math.max(0, cell.log.actualSalesPaise) : 0;
+    const isManualPending =
+      cell.log?.pendingAmountPaise !== null && cell.log?.pendingAmountPaise !== undefined;
+    const pendingPaise = isManualPending
+      ? Math.max(0, cell.log!.pendingAmountPaise!)
+      : Math.max(0, expectedSalesPaise - actualSalesPaise);
+
+    // Ignore empty zero-activity placeholder rows unless explicitly settled (pendingAmountPaise === 0)
+    const hasActivity =
+      cell.suppliedQty > 0 ||
+      cell.returnQty > 0 ||
+      actualSalesPaise > 0 ||
+      isManualPending;
+    if (!hasActivity) continue;
+
+    const status: EmployeePendingStatus = pendingPaise > 0 ? 'pending' : 'paid';
+    rows.push({
+      id: key,
+      date: cell.date,
+      employee,
+      publication,
+      suppliedQty: cell.suppliedQty,
+      returnQty: cell.returnQty,
+      salesQty,
+      ratePaise,
+      expectedSalesPaise,
+      actualSalesPaise,
+      pendingPaise,
+      isManualPending,
+      status,
+      note: cell.log?.note,
+    });
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      a.employee.name.localeCompare(b.employee.name) ||
+      a.publication.sortOrder - b.publication.sortOrder
+  );
+
+  const pendingRows = rows.filter((r) => r.status === 'pending');
+  const paidRows = rows.filter((r) => r.status === 'paid');
+  const totalPendingPaise = pendingRows.reduce((s, r) => s + r.pendingPaise, 0);
+  const totalPaidPaise = paidRows.reduce((s, r) => s + r.actualSalesPaise, 0);
+
+  return {
+    rows,
+    pendingRows,
+    paidRows,
+    totalPendingPaise,
+    totalPaidPaise,
+  };
+}
+
 export interface EmployeeDirectoryStats {
   employee: Employee;
   locations: string[];
