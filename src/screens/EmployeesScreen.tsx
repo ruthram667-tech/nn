@@ -10,12 +10,17 @@ import {
   IndianRupee,
   MapPin,
   Pencil,
+  Phone,
   Plus,
+  Power,
+  RotateCcw,
+  Search,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import {
+  computeEmployeeDailyBreakdown,
   computeEmployeeDirectoryStats,
   computeEmployeePendingLedger,
   computeSalarySheet,
@@ -23,11 +28,11 @@ import {
   matchCustomersForEmployee,
 } from '../domain/calculations';
 import { pubLabel } from '../i18n/strings';
-import { formatINR, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
+import { formatINR, formatQty, paiseToRupeesInput, rupeesToPaise } from '../domain/money';
 import type { Employee, EmployeeRole, SalaryType } from '../domain/types';
 import { getTodayISO } from '../db/storage';
 import { useApp } from '../state/AppContext';
-import { Badge, Button, Card, EmptyState, PageHeader } from '../components/ui';
+import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../components/ui';
 
 type EmpTab = 'directory' | 'attendance' | 'advances' | 'pending' | 'salary';
 
@@ -42,6 +47,8 @@ export const EmployeesScreen: React.FC = () => {
     addSalaryAdvance,
     deleteSalaryAdvance,
     updateSettings,
+    setEmployeeSupplyQty,
+    setEmployeeReturnQty,
     setEmployeeActualSales,
     setEmployeePendingAmount,
     markEmployeePendingPaid,
@@ -63,6 +70,12 @@ export const EmployeesScreen: React.FC = () => {
 
   const [selectedEmpId, setSelectedEmpId] = useState<string | null>(null);
   const [viewingCustomersForEmpId, setViewingCustomersForEmpId] = useState<string | null>(null);
+  const [dirQuery, setDirQuery] = useState('');
+  const [dirStatusFilter, setDirStatusFilter] = useState<'active' | 'inactive' | 'all'>('active');
+  const [supplyError, setSupplyError] = useState<string | null>(null);
+  const [payPubId, setPayPubId] = useState('');
+  const [payAmount, setPayAmount] = useState('');
+  const [payNote, setPayNote] = useState('');
 
   const [selectedAdvEmp, setSelectedAdvEmp] = useState(db.employees[0]?.id ?? '');
   const [advAmount, setAdvAmount] = useState('');
@@ -105,10 +118,146 @@ export const EmployeesScreen: React.FC = () => {
     [selectedDate, db]
   );
 
+  const filteredDirectoryStats = useMemo(() => {
+    const q = dirQuery.trim().toLowerCase();
+    return directoryStats.filter(({ employee: emp }) => {
+      if (dirStatusFilter === 'active' && !emp.active) return false;
+      if (dirStatusFilter === 'inactive' && emp.active) return false;
+      if (q) {
+        return (
+          emp.name.toLowerCase().includes(q) ||
+          emp.area.toLowerCase().includes(q) ||
+          emp.phone.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [dirQuery, dirStatusFilter, directoryStats]);
+
   const selectedDirStat = useMemo(
     () => directoryStats.find((d) => d.employee.id === selectedEmpId) ?? null,
     [directoryStats, selectedEmpId]
   );
+
+  const selectedBreakdown = useMemo(
+    () =>
+      selectedDirStat
+        ? computeEmployeeDailyBreakdown(selectedDirStat.employee, selectedDate, db)
+        : null,
+    [db, selectedDate, selectedDirStat]
+  );
+
+  const pubMap = useMemo(
+    () => new Map((db.publications ?? []).map((p) => [p.id, p])),
+    [db.publications]
+  );
+
+  const monthStart = `${selectedDate.slice(0, 7)}-01`;
+
+  const selectedEmpPayments = useMemo(() => {
+    if (!selectedDirStat) return [];
+    return (db.employeeSalesLogs ?? [])
+      .filter(
+        (l) =>
+          l.employeeId === selectedDirStat.employee.id &&
+          !l.deletedAt &&
+          l.actualSalesPaise > 0
+      )
+      .sort((a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt));
+  }, [db.employeeSalesLogs, selectedDirStat]);
+
+  const selectedEmpReturns = useMemo(() => {
+    if (!selectedDirStat) return [];
+    const empId = selectedDirStat.employee.id;
+    const rows: Array<{
+      id: string;
+      date: string;
+      publicationId: string;
+      quantity: number;
+      notes?: string;
+    }> = [];
+    const seen = new Set<string>();
+    for (const r of db.employeeReturns ?? []) {
+      if (
+        !r.deletedAt &&
+        r.employeeId === empId &&
+        r.quantity > 0 &&
+        r.date >= monthStart &&
+        r.date <= selectedDate
+      ) {
+        const k = `${r.date}|${r.publicationId}`;
+        seen.add(k);
+        rows.push({
+          id: r.id,
+          date: r.date,
+          publicationId: r.publicationId,
+          quantity: r.quantity,
+          notes: 'Daily return',
+        });
+      }
+    }
+    for (const rl of db.returnLogs ?? []) {
+      if (
+        !rl.deletedAt &&
+        rl.sourceType === 'employee' &&
+        rl.sourceId === empId &&
+        rl.quantity > 0 &&
+        rl.date >= monthStart &&
+        rl.date <= selectedDate
+      ) {
+        const k = `${rl.date}|${rl.publicationId}`;
+        if (seen.has(k)) continue;
+        rows.push({
+          id: rl.id,
+          date: rl.date,
+          publicationId: rl.publicationId,
+          quantity: rl.quantity,
+          notes: rl.notes,
+        });
+      }
+    }
+    return rows.sort((a, b) => b.date.localeCompare(a.date));
+  }, [db.employeeReturns, db.returnLogs, monthStart, selectedDate, selectedDirStat]);
+
+  const effectivePayPubId = activePubs.some((p) => p.id === payPubId)
+    ? payPubId
+    : (activePubs[0]?.id ?? '');
+
+  const handleRecordEmpPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedDirStat) return;
+    if (!effectivePayPubId) {
+      notify('Add a newspaper first before recording a payment.', 'warning');
+      return;
+    }
+    const addPaise = rupeesToPaise(payAmount);
+    if (addPaise <= 0) {
+      notify('Enter a valid payment amount.', 'warning');
+      return;
+    }
+    const existing = (db.employeeSalesLogs ?? []).find(
+      (l) =>
+        !l.deletedAt &&
+        l.date === selectedDate &&
+        l.employeeId === selectedDirStat.employee.id &&
+        l.publicationId === effectivePayPubId
+    );
+    const nextTotal = (existing?.actualSalesPaise ?? 0) + addPaise;
+    const res = setEmployeeActualSales(
+      selectedDate,
+      selectedDirStat.employee.id,
+      effectivePayPubId,
+      nextTotal,
+      payNote.trim() || undefined
+    );
+    if (!res.ok) {
+      notify(res.error ?? 'Could not record payment.', 'danger');
+      return;
+    }
+    setPayAmount('');
+    setPayNote('');
+    notify('Employee payment recorded', 'success');
+  };
 
   const viewingEmployee = useMemo(
     () => (db.employees ?? []).find((e) => e.id === viewingCustomersForEmpId) ?? null,
@@ -380,7 +529,7 @@ export const EmployeesScreen: React.FC = () => {
     <div>
       <PageHeader
         title="Employees"
-        subtitle="Manage employees, location-based customer assignments, daily sales, attendance & payroll."
+        subtitle="Manage staff, daily supply (Supplied − Monthly = Sales), payments, pending balances & payroll."
         actions={
           <div className="flex flex-wrap gap-1.5">
             {tab === 'directory' && (
@@ -508,195 +657,536 @@ export const EmployeesScreen: React.FC = () => {
             </Card>
           )}
 
-          <div className="grid gap-4 lg:grid-cols-12">
-            {/* Employee Directory Table */}
-            <Card className={`overflow-hidden ${selectedDirStat ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
-              {directoryStats.length === 0 ? (
+          {/* Filters (exact Parties layout) */}
+          <Card className="p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative min-w-[240px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[var(--ink-muted)]" />
+                <input
+                  type="text"
+                  value={dirQuery}
+                  onChange={(e) => setDirQuery(e.target.value)}
+                  placeholder="Search employee name, location, or phone..."
+                  className="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3 text-sm"
+                />
+              </div>
+              <select
+                value={dirStatusFilter}
+                onChange={(e) =>
+                  setDirStatusFilter(e.target.value as 'active' | 'inactive' | 'all')
+                }
+                aria-label="Filter employee status"
+                className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm"
+              >
+                <option value="active">Active Employees</option>
+                <option value="inactive">Inactive</option>
+                <option value="all">All</option>
+              </select>
+            </div>
+          </Card>
+
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Left List (Parties-style) */}
+            <Card className="overflow-hidden lg:col-span-5">
+              {filteredDirectoryStats.length === 0 ? (
                 <EmptyState
-                  title="No employees added yet"
-                  description="Click Add Employee to add delivery or collection staff."
+                  title="No employees found"
+                  description="Add delivery or collection staff to manage daily supply, monthly customer deductions, sales & pending balances."
                   actionLabel="Add Employee"
-                  onAction={() => setShowAddForm(true)}
+                  onAction={() => {
+                    resetForm();
+                    setShowAddForm(true);
+                  }}
                 />
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-[var(--bg-subtle)] font-bold text-[var(--ink-secondary)]">
-                      <tr>
-                        <th className="px-4 py-2.5 text-left">Employee Name</th>
-                        <th className="px-3 py-2.5 text-left">Assigned Location(s)</th>
-                        <th className="px-3 py-2.5 text-right">Customers Supplied</th>
-                        <th className="px-3 py-2.5 text-right">Total Daily Sales</th>
-                        <th className="px-4 py-2.5 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
-                      {directoryStats.map((stat) => {
-                        const emp = stat.employee;
-                        const isSelected = selectedEmpId === emp.id;
-                        return (
-                          <tr
-                            key={emp.id}
-                            onClick={() =>
-                              setSelectedEmpId((prev) => (prev === emp.id ? null : emp.id))
-                            }
-                            className={`cursor-pointer transition ${
-                              isSelected
-                                ? 'bg-[var(--accent-soft)]'
-                                : 'hover:bg-[var(--bg-app)]'
+                <div className="divide-y divide-[var(--border-ledger)]">
+                  {filteredDirectoryStats.map((stat) => {
+                    const emp = stat.employee;
+                    const selected = selectedEmpId === emp.id;
+                    return (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedEmpId(emp.id);
+                          setSupplyError(null);
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition ${
+                          selected
+                            ? 'bg-[var(--accent-soft)]'
+                            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-bold text-[var(--ink-primary)]">
+                              {emp.name}
+                            </span>
+                            <Badge tone="neutral">{emp.role}</Badge>
+                            {!emp.active && <Badge tone="due">Inactive</Badge>}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-3 text-xs text-[var(--ink-muted)]">
+                            {stat.locations.length > 0 && (
+                              <span className="inline-flex items-center gap-1">
+                                <MapPin className="h-3 w-3" />
+                                {stat.locations.join(', ')}
+                              </span>
+                            )}
+                            {emp.phone && (
+                              <span className="inline-flex items-center gap-1">
+                                <Phone className="h-3 w-3" />
+                                {emp.phone}
+                              </span>
+                            )}
+                            <span>
+                              Sup: <strong>{formatQty(stat.dailySuppliedQty)}</strong> • Mon:{' '}
+                              <strong>{formatQty(stat.dailyMonthlyQty)}</strong> • Sales:{' '}
+                              <strong>{formatQty(stat.dailySalesQty)}</strong>
+                            </span>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div
+                            className={`tabular-nums text-sm font-bold ${
+                              stat.dailyPendingPaise > 0
+                                ? 'text-[var(--accent-due)]'
+                                : 'text-[var(--accent-in)]'
                             }`}
                           >
-                            <td className="px-4 py-2.5">
-                              <div className="flex items-center gap-2 font-semibold text-[var(--ink-primary)]">
-                                <span>{emp.name}</span>
-                                <Badge tone="neutral">{emp.role}</Badge>
-                              </div>
-                              {emp.phone && (
-                                <div className="text-xs text-[var(--ink-muted)]">{emp.phone}</div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
-                              {stat.locations.length > 0 ? stat.locations.join(', ') : '—'}
-                            </td>
-                            <td className="tabular-nums px-3 py-2.5 text-right font-bold text-[var(--ink-primary)]">
-                              {stat.customerCount}
-                            </td>
-                            <td className="tabular-nums px-3 py-2.5 text-right">
-                              <div className="font-bold text-[var(--accent-primary)]">
-                                {formatINR(stat.dailyExpectedSalesPaise)}
-                              </div>
-                              {stat.totalCollectedPaise > 0 && (
-                                <div className="text-[11px] text-[var(--accent-in)]">
-                                  Bills collected: {formatINR(stat.totalCollectedPaise)}
-                                </div>
-                              )}
-                            </td>
-                            <td
-                              className="px-4 py-2.5 text-right whitespace-nowrap"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => setViewingCustomersForEmpId(emp.id)}
-                                title="View Customers"
-                              >
-                                <Eye className="h-3.5 w-3.5" />
-                                View Customers
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="ml-1"
-                                onClick={() => {
-                                  setEditingId(emp.id);
-                                  setShowAddForm(true);
-                                  setName(emp.name);
-                                  setPhone(emp.phone);
-                                  setRole(emp.role);
-                                  setArea(emp.area);
-                                  setSalaryType(emp.salaryType);
-                                  setSalary(paiseToRupeesInput(emp.salaryPaise));
-                                  setJoiningDate(emp.joiningDate);
-                                }}
-                                aria-label={`Edit ${emp.name}`}
-                              >
-                                <Pencil className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() => {
-                                  if (window.confirm(`Delete employee "${emp.name}"?`)) {
-                                    deleteEmployee(emp.id);
-                                    if (selectedEmpId === emp.id) setSelectedEmpId(null);
-                                  }
-                                }}
-                                aria-label={`Delete ${emp.name}`}
-                              >
-                                <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />
-                              </Button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                            {formatINR(stat.dailyPendingPaise)}
+                          </div>
+                          <div className="inline-flex items-center gap-0.5 text-[11px] text-[var(--ink-muted)]">
+                            Pending <ChevronRight className="h-3 w-3" />
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </Card>
 
-            {/* Clickable Employee Side Drawer / Inspector */}
-            {selectedDirStat && (
-              <Card className="h-fit border-[var(--accent-primary)] p-4 lg:col-span-4">
-                <div className="mb-3 flex items-start justify-between gap-2 border-b border-[var(--border-ledger)] pb-3">
-                  <div>
-                    <div className="text-base font-bold text-[var(--ink-primary)]">
-                      {selectedDirStat.employee.name}
+            {/* Right Detail Panel (Parties-style copy) */}
+            <div className="space-y-4 lg:col-span-7">
+              {!selectedDirStat || !selectedBreakdown ? (
+                <Card className="p-8 text-center">
+                  <Users className="mx-auto h-9 w-9 text-[var(--ink-muted)]" />
+                  <div className="mt-2 text-base font-bold text-[var(--ink-primary)]">
+                    Select an Employee to inspect &amp; manage
+                  </div>
+                  <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+                    Enter daily Supplied &amp; Returns — Monthly customer copies are deducted automatically (Sales = Supplied − Monthly; Amount = Sales × Rate).
+                  </p>
+                </Card>
+              ) : (
+                <>
+                  {/* Detail Header Card */}
+                  <Card className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-lg font-bold text-[var(--ink-primary)]">
+                            {selectedDirStat.employee.name}
+                          </h2>
+                          <Badge tone="primary">{selectedDirStat.employee.role}</Badge>
+                          {!selectedDirStat.employee.active && (
+                            <Badge tone="neutral">Inactive</Badge>
+                          )}
+                        </div>
+                        <div className="mt-1 text-xs text-[var(--ink-secondary)]">
+                          {selectedDirStat.locations.length > 0
+                            ? selectedDirStat.locations.join(', ')
+                            : 'No location assigned'}
+                          {selectedDirStat.employee.phone &&
+                            ` • ${selectedDirStat.employee.phone}`}
+                          {` • ${formatINR(selectedDirStat.employee.salaryPaise)}/${
+                            selectedDirStat.employee.salaryType === 'daily' ? 'day' : 'mo'
+                          }`}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() =>
+                            setViewingCustomersForEmpId(selectedDirStat.employee.id)
+                          }
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View Customers ({selectedDirStat.customerCount})
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const emp = selectedDirStat.employee;
+                            setEditingId(emp.id);
+                            setShowAddForm(true);
+                            setName(emp.name);
+                            setPhone(emp.phone);
+                            setRole(emp.role);
+                            setArea(emp.area);
+                            setSalaryType(emp.salaryType);
+                            setSalary(paiseToRupeesInput(emp.salaryPaise));
+                            setJoiningDate(emp.joiningDate);
+                          }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          title={
+                            selectedDirStat.employee.active ? 'Deactivate' : 'Reactivate'
+                          }
+                          onClick={() => {
+                            const emp = selectedDirStat.employee;
+                            upsertEmployee({ ...emp, active: !emp.active });
+                            notify(
+                              `${emp.name} ${emp.active ? 'deactivated' : 'reactivated'}`,
+                              'info'
+                            );
+                          }}
+                        >
+                          <Power className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label={`Delete ${selectedDirStat.employee.name}`}
+                          onClick={() => {
+                            const emp = selectedDirStat.employee;
+                            if (window.confirm(`Delete employee "${emp.name}"?`)) {
+                              deleteEmployee(emp.id);
+                              setSelectedEmpId(null);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-[var(--accent-due)]" />
+                        </Button>
+                      </div>
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
-                      <MapPin className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                      {selectedDirStat.locations.length > 0
-                        ? selectedDirStat.locations.join(', ')
-                        : 'No location assigned'}
+                  </Card>
+
+                  {/* 6 Summary Stat Cards (exact Parties 3×2 grid) */}
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                    <StatCard
+                      label={`Daily Supply (${formatDateIN(selectedDate)})`}
+                      value={formatQty(selectedBreakdown.totalSuppliedQty)}
+                      hint={`Period total: ${formatQty(selectedBreakdown.periodSuppliedQty)}`}
+                    />
+                    <StatCard
+                      label="Monthly Supply (Auto)"
+                      value={formatQty(selectedBreakdown.totalMonthlyQty)}
+                      hint={`Period total: ${formatQty(selectedBreakdown.periodMonthlyQty)}`}
+                      tone="primary"
+                    />
+                    <StatCard
+                      label="Sales (Supplied − Monthly)"
+                      value={formatQty(selectedBreakdown.totalSalesQty)}
+                      hint={`Return: ${formatQty(selectedBreakdown.totalReturnQty)} • Period: ${formatQty(selectedBreakdown.periodSalesQty)}`}
+                      icon={<RotateCcw className="h-4 w-4" />}
+                    />
+                    <StatCard
+                      label="Sales Amount (Sales × Rate)"
+                      value={formatINR(selectedBreakdown.totalAmountPaise)}
+                      hint={`Period total: ${formatINR(selectedBreakdown.periodAmountPaise)}`}
+                      tone="primary"
+                    />
+                    <StatCard
+                      label="Total Paid"
+                      value={formatINR(selectedBreakdown.totalPaidPaise)}
+                      hint={`Period: ${formatINR(selectedBreakdown.periodPaidPaise)} • Bills: ${formatINR(selectedDirStat.totalCollectedPaise)}`}
+                      tone="in"
+                      icon={<IndianRupee className="h-4 w-4" />}
+                    />
+                    <StatCard
+                      label="Pending Balance"
+                      value={formatINR(selectedBreakdown.totalPendingPaise)}
+                      hint={`Period pending: ${formatINR(selectedBreakdown.periodPendingPaise)}`}
+                      tone={selectedBreakdown.totalPendingPaise > 0 ? 'due' : 'in'}
+                    />
+                  </div>
+
+                  {/* Daily Supply, Monthly Deduction, Return, Auto Sales & Amount Card */}
+                  <Card className="overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-4 py-2.5">
+                      <span className="text-sm font-bold text-[var(--ink-primary)]">
+                        Daily Supply &amp; Sales — {formatDateIN(selectedDate)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                        Sales = Supplied − Monthly − Return • Amount = Sales × Rate
+                      </span>
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEmpId(null)}
-                    className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--bg-subtle)]"
-                    aria-label="Close drawer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
+                    {supplyError && (
+                      <div className="border-b border-[var(--accent-due-border)] bg-[var(--accent-due-soft)] px-4 py-2 text-xs font-semibold text-[var(--accent-due)]">
+                        {supplyError}
+                      </div>
+                    )}
+                    {selectedBreakdown.rows.length === 0 ? (
+                      <div className="p-4 text-sm text-[var(--ink-muted)]">
+                        No active newspapers configured.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead className="border-b border-[var(--border-strong)] bg-[var(--bg-app)] text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                            <tr>
+                              <th className="px-4 py-2 text-left">Newspaper</th>
+                              <th className="px-2 py-2 text-right">Rate</th>
+                              <th className="px-2 py-2 text-right">Supplied</th>
+                              <th className="px-2 py-2 text-right">Monthly (Auto)</th>
+                              <th className="px-2 py-2 text-right">Return</th>
+                              <th className="px-2 py-2 text-right">Sales</th>
+                              <th className="px-4 py-2 text-right">Amount (₹)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[var(--border-ledger)] bg-[var(--bg-surface)]">
+                            {selectedBreakdown.rows.map((row) => (
+                              <tr key={row.publication.id} className="hover:bg-[var(--bg-app)]/60">
+                                <td className="px-4 py-2 font-semibold text-[var(--ink-primary)]">
+                                  {pubLabel(row.publication)}
+                                </td>
+                                <td className="tabular-nums px-2 py-2 text-right text-xs text-[var(--ink-secondary)]">
+                                  {formatINR(row.ratePaise)}
+                                </td>
+                                <td className="px-2 py-1.5 text-right">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    aria-label={`${selectedDirStat.employee.name} ${pubLabel(row.publication)} supplied`}
+                                    value={row.suppliedQty === 0 ? '' : row.suppliedQty}
+                                    placeholder="0"
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      const next = raw === '' ? 0 : parseInt(raw, 10);
+                                      if (Number.isNaN(next) || next < 0) return;
+                                      const res = setEmployeeSupplyQty(
+                                        selectedDate,
+                                        selectedDirStat.employee.id,
+                                        row.publication.id,
+                                        next
+                                      );
+                                      setSupplyError(res.ok ? null : (res.error ?? 'Invalid supply qty'));
+                                    }}
+                                    className="tabular-nums w-20 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-right text-sm font-bold text-[var(--ink-primary)]"
+                                  />
+                                </td>
+                                <td className="tabular-nums px-2 py-2 text-right">
+                                  <div className="font-bold text-[var(--accent-primary)]">
+                                    {formatQty(row.monthlyQty)}
+                                  </div>
+                                  {row.monthlyCustomerCount > 0 && (
+                                    <div className="text-[10px] text-[var(--ink-muted)]">
+                                      {row.monthlyCustomerCount} cust.
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5 text-right">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step={1}
+                                    aria-label={`${selectedDirStat.employee.name} ${pubLabel(row.publication)} return`}
+                                    value={row.returnQty === 0 ? '' : row.returnQty}
+                                    placeholder="0"
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.trim();
+                                      const next = raw === '' ? 0 : parseInt(raw, 10);
+                                      if (Number.isNaN(next) || next < 0) return;
+                                      const res = setEmployeeReturnQty(
+                                        selectedDate,
+                                        selectedDirStat.employee.id,
+                                        row.publication.id,
+                                        next
+                                      );
+                                      setSupplyError(res.ok ? null : (res.error ?? 'Return cannot exceed Supplied'));
+                                    }}
+                                    className="tabular-nums w-20 rounded border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-right text-sm font-semibold text-[var(--accent-due)]"
+                                  />
+                                </td>
+                                <td className="tabular-nums px-2 py-2 text-right font-bold">
+                                  <span
+                                    className={
+                                      row.overDeducted
+                                        ? 'text-[var(--accent-amber)]'
+                                        : 'text-[var(--ink-primary)]'
+                                    }
+                                    title={
+                                      row.overDeducted
+                                        ? `Monthly (${row.monthlyQty}) + Return (${row.returnQty}) exceeds Supplied (${row.suppliedQty})`
+                                        : `${row.suppliedQty} − ${row.monthlyQty} − ${row.returnQty}`
+                                    }
+                                  >
+                                    {formatQty(row.salesQty)}
+                                  </span>
+                                </td>
+                                <td className="tabular-nums px-4 py-2 text-right font-bold text-[var(--status-paid-ink)]">
+                                  {formatINR(row.amountPaise)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot className="border-t-2 border-[var(--border-strong)] bg-[var(--bg-subtle)] text-sm font-bold">
+                            <tr>
+                              <td colSpan={2} className="px-4 py-2 text-left">
+                                Total
+                              </td>
+                              <td className="tabular-nums px-2 py-2 text-right">
+                                {formatQty(selectedBreakdown.totalSuppliedQty)}
+                              </td>
+                              <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-primary)]">
+                                {formatQty(selectedBreakdown.totalMonthlyQty)}
+                              </td>
+                              <td className="tabular-nums px-2 py-2 text-right text-[var(--accent-due)]">
+                                {formatQty(selectedBreakdown.totalReturnQty)}
+                              </td>
+                              <td className="tabular-nums px-2 py-2 text-right">
+                                {formatQty(selectedBreakdown.totalSalesQty)}
+                              </td>
+                              <td className="tabular-nums px-4 py-2 text-right text-[var(--status-paid-ink)]">
+                                {formatINR(selectedBreakdown.totalAmountPaise)}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    )}
+                  </Card>
 
-                <div className="space-y-2.5 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-[var(--ink-secondary)]">Assigned Customers</span>
-                    <span className="tabular-nums font-bold">
-                      {selectedDirStat.customerCount}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--ink-secondary)]">
-                      Daily Sales ({formatDateIN(selectedDate)})
-                    </span>
-                    <span className="tabular-nums font-bold text-[var(--accent-primary)]">
-                      {formatINR(selectedDirStat.dailyExpectedSalesPaise)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--ink-secondary)]">
-                      Actual Handed Over ({formatDateIN(selectedDate)})
-                    </span>
-                    <span className="tabular-nums font-bold">
-                      {formatINR(selectedDirStat.dailyActualSalesPaise)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[var(--ink-secondary)]">
-                      Bills Collected ({currentMonthISO})
-                    </span>
-                    <span className="tabular-nums font-bold text-[var(--accent-in)]">
-                      {formatINR(selectedDirStat.totalCollectedPaise)}
-                    </span>
-                  </div>
-                </div>
+                  {/* Bottom 2-Column Grid: Record Payment & Returns (exact copy of Parties) */}
+                  <div className="grid gap-4 md:grid-cols-2">
+                    <Card className="p-4">
+                      <div className="mb-3 text-sm font-bold text-[var(--ink-primary)]">
+                        Record Employee Payment ({formatDateIN(selectedDate)})
+                      </div>
+                      <form onSubmit={handleRecordEmpPayment} className="space-y-2.5">
+                        <div className="flex gap-2">
+                          <select
+                            value={effectivePayPubId}
+                            onChange={(e) => setPayPubId(e.target.value)}
+                            aria-label="Select newspaper for payment"
+                            className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-2 text-sm"
+                          >
+                            {activePubs.map((pub) => (
+                              <option key={pub.id} value={pub.id}>
+                                {pubLabel(pub)}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            placeholder="Amount ₹"
+                            value={payAmount}
+                            onChange={(e) => setPayAmount(e.target.value)}
+                            className="tabular-nums w-28 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-right text-base font-bold"
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            placeholder="Note (optional)"
+                            value={payNote}
+                            onChange={(e) => setPayNote(e.target.value)}
+                            className="flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-2 text-sm"
+                          />
+                          <Button type="submit" variant="primary" size="sm">
+                            Pay
+                          </Button>
+                        </div>
+                      </form>
 
-                <div className="mt-4 pt-3 border-t border-[var(--border-ledger)]">
-                  <Button
-                    variant="primary"
-                    className="w-full"
-                    onClick={() => setViewingCustomersForEmpId(selectedDirStat.employee.id)}
-                  >
-                    <Users className="h-4 w-4" />
-                    View Customers ({selectedDirStat.customerCount})
-                    <ChevronRight className="ml-auto h-4 w-4" />
-                  </Button>
-                </div>
-              </Card>
-            )}
+                      <div className="mt-4 max-h-48 divide-y divide-[var(--border-ledger)] overflow-y-auto text-sm">
+                        {selectedEmpPayments.length === 0 ? (
+                          <div className="py-2 text-xs text-[var(--ink-muted)]">
+                            No payments recorded yet.
+                          </div>
+                        ) : (
+                          selectedEmpPayments.map((pay) => {
+                            const pub = pubMap.get(pay.publicationId);
+                            return (
+                              <div key={pay.id} className="flex items-center justify-between py-2">
+                                <div>
+                                  <div className="font-semibold">
+                                    {formatDateIN(pay.date)} •{' '}
+                                    {pub ? pubLabel(pub) : pay.publicationId}
+                                  </div>
+                                  {pay.note && (
+                                    <div className="text-xs text-[var(--ink-muted)]">
+                                      {pay.note}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="tabular-nums font-bold text-[var(--accent-in)]">
+                                    {formatINR(pay.actualSalesPaise)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEmployeeActualSales(
+                                        pay.date,
+                                        selectedDirStat.employee.id,
+                                        pay.publicationId,
+                                        0
+                                      )
+                                    }
+                                    className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:text-[var(--accent-due)]"
+                                    aria-label="Delete employee payment"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </Card>
+
+                    <Card className="p-4">
+                      <div className="mb-2 flex items-center justify-between">
+                        <span className="text-sm font-bold text-[var(--ink-primary)]">
+                          Returned Papers (This Month)
+                        </span>
+                        <Badge tone="neutral">{selectedEmpReturns.length}</Badge>
+                      </div>
+                      <div className="max-h-60 divide-y divide-[var(--border-ledger)] overflow-y-auto text-sm">
+                        {selectedEmpReturns.length === 0 ? (
+                          <div className="py-4 text-xs text-[var(--ink-muted)]">
+                            No returns recorded for this employee this month. Enter returns in the table above.
+                          </div>
+                        ) : (
+                          selectedEmpReturns.map((ret) => {
+                            const pub = pubMap.get(ret.publicationId);
+                            return (
+                              <div key={ret.id} className="flex items-center justify-between py-2">
+                                <div>
+                                  <div className="font-semibold">
+                                    {pub ? pubLabel(pub) : ret.publicationId}
+                                  </div>
+                                  <div className="text-xs text-[var(--ink-muted)]">
+                                    {formatDateIN(ret.date)}
+                                    {ret.notes ? ` • ${ret.notes}` : ''}
+                                  </div>
+                                </div>
+                                <Badge tone="due">{formatQty(ret.quantity)} ret</Badge>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </Card>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1033,7 +1523,15 @@ export const EmployeesScreen: React.FC = () => {
                           )}
                         </td>
                         <td className="px-3 py-2.5 font-medium">{pubLabel(row.publication)}</td>
-                        <td className="tabular-nums px-3 py-2.5 text-right">{row.salesQty}</td>
+                        <td className="tabular-nums px-3 py-2.5 text-right">
+                          <div className="font-bold">{row.salesQty}</div>
+                          {(row.monthlyQty > 0 || row.returnQty > 0) && (
+                            <div className="text-[10px] text-[var(--ink-muted)]">
+                              {row.suppliedQty} − {row.monthlyQty}
+                              {row.returnQty > 0 ? ` − ${row.returnQty}` : ''}
+                            </div>
+                          )}
+                        </td>
                         <td className="tabular-nums px-3 py-2.5 text-right">
                           {formatINR(row.expectedSalesPaise)}
                         </td>

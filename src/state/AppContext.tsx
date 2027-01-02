@@ -39,6 +39,7 @@ import {
   clampReturnQty,
   computeAutoBalanceQty,
   computeAutoSuppliedQty,
+  computeEmployeeMonthlySupplyByPub,
   recalculateMonthlyBillRecord,
   reconcilePurchaseSalesCashEntry,
   resolveAssignedEmployee,
@@ -2426,19 +2427,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const retained = (prev.employeeSalesLogs ?? []).filter(
           (l) => !(l.date === date && l.employeeId === employeeId && l.publicationId === publicationId)
         );
-        const employeeSalesLogs = [
-          ...retained,
-          {
-            id: existing?.id ?? makeId('esales'),
-            date,
-            employeeId,
-            publicationId,
-            actualSalesPaise: safePaise,
-            pendingAmountPaise: existing?.pendingAmountPaise ?? null,
-            note: note?.trim() || existing?.note,
-            updatedAt: now,
-          },
-        ];
+        const employeeSalesLogs =
+          safePaise === 0 && (existing?.pendingAmountPaise === null || existing?.pendingAmountPaise === undefined)
+            ? retained
+            : [
+                ...retained,
+                {
+                  id: existing?.id ?? makeId('esales'),
+                  date,
+                  employeeId,
+                  publicationId,
+                  actualSalesPaise: safePaise,
+                  pendingAmountPaise: existing?.pendingAmountPaise ?? null,
+                  note: note?.trim() || existing?.note,
+                  updatedAt: now,
+                },
+              ];
         return {
           ...prev,
           updatedAt: now,
@@ -2521,7 +2525,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               r.publicationId === publicationId
           )
           .reduce((sum, r) => sum + r.quantity, 0);
-        const salesQty = Math.max(0, supplied - returned);
+        const employeeObj = (prev.employees ?? []).find((e) => e.id === employeeId);
+        const monthlyQty = employeeObj
+          ? computeEmployeeMonthlySupplyByPub(employeeObj, date, prev).get(publicationId)?.qty ?? 0
+          : 0;
+        const salesQty = Math.max(0, supplied - monthlyQty - returned);
         const { rule } = resolveRateRule(publicationId, date, prev.rateRules);
         const expectedSalesPaise = lineTotalPaise(salesQty, rule?.ratePaise ?? 0);
 

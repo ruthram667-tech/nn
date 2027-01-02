@@ -40,21 +40,6 @@ const PurchaseArt: React.FC = () => (
   </svg>
 );
 
-const SupplySheetArt: React.FC = () => (
-  <svg viewBox="0 0 96 68" className="h-16 w-24" fill="none" aria-hidden="true">
-    <rect x="26" y="10" width="38" height="48" rx="4" fill="#FFFFFF" stroke="#1F2937" strokeWidth="1.6" />
-    <rect x="36" y="5" width="18" height="9" rx="2.5" fill="#43A047" />
-    <path d="M33 24l2 2 4-4" stroke="#43A047" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <rect x="43" y="23" width="14" height="2.6" rx="1.3" fill="#1F2937" />
-    <path d="M33 34l2 2 4-4" stroke="#43A047" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    <rect x="43" y="33" width="14" height="2.6" rx="1.3" fill="#1F2937" />
-    <circle cx="35.5" cy="44" r="2.2" fill="#E53935" />
-    <rect x="43" y="43" width="12" height="2.6" rx="1.3" fill="#9CA3AF" />
-    <circle cx="64" cy="48" r="9.5" fill="#E6F5E8" stroke="#2E7D32" strokeWidth="1.6" />
-    <path d="M68 48h-7.5M63.5 44.5L60 48l3.5 3.5" stroke="#2E7D32" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-  </svg>
-);
-
 const EmployeesArt: React.FC = () => (
   <svg viewBox="0 0 96 68" className="h-16 w-24" fill="none" aria-hidden="true">
     <circle cx="31" cy="24" r="7.5" fill="#E6F5E8" stroke="#43A047" strokeWidth="1.5" />
@@ -202,15 +187,9 @@ export const HUB_MODULES: HubModule[] = [
     icon: PurchaseArt,
   },
   {
-    id: 'supply',
-    label: 'Supply Sheet',
-    description: 'Click here to record employee supply, returns & sales',
-    icon: SupplySheetArt,
-  },
-  {
     id: 'employees',
     label: 'Employees',
-    description: 'Click here to manage staff, pending amounts & payroll',
+    description: 'Daily supply, monthly deduction, sales, pending & payroll',
     ownerOnly: true,
     icon: EmployeesArt,
   },

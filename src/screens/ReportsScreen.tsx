@@ -553,7 +553,7 @@ export const ReportsScreen: React.FC = () => {
             {(
               [
                 ['purchase', 'Purchase Bill'],
-                ['supply', 'Supply Sheet'],
+                ['supply', 'Employee Supply'],
                 ['cashbook', 'Income & Expense'],
                 ['returns', 'Returns'],
                 ['collections', 'Collections'],

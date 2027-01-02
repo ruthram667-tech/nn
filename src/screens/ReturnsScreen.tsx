@@ -10,6 +10,7 @@ import { Badge, Button, Card, EmptyState, PageHeader, StatCard } from '../compon
 export const ReturnsScreen: React.FC = () => {
   const {
     db,
+    isOwner,
     selectedDate,
     setSelectedDate,
     setActiveScreen,
@@ -268,16 +269,16 @@ export const ReturnsScreen: React.FC = () => {
             aria-label="Filter returns source"
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-sm"
           >
-            <option value="all">All (Parties + Supply Sheet)</option>
+            <option value="all">All (Parties + Employees)</option>
             <option value="party">Bulk Parties Only</option>
-            <option value="employee">Employees (From Supply Sheet)</option>
+            <option value="employee">Employees (From Employees)</option>
           </select>
         </div>
 
         {rows.length === 0 ? (
           <EmptyState
             title="No returns recorded"
-            description="Add a Bulk Party return above, or enter Employee returns directly on the Supply Sheet."
+            description="Add a Bulk Party return above, or enter Employee returns inside Employees."
           />
         ) : (
           <div className="overflow-x-auto">
@@ -313,7 +314,7 @@ export const ReturnsScreen: React.FC = () => {
                     </td>
                     <td className="px-3 py-2.5 text-[var(--ink-secondary)]">
                       {isFromSupplySheet ? (
-                        <Badge tone="in">Auto-added from Supply Sheet</Badge>
+                        <Badge tone="in">Auto-added from Employees</Badge>
                       ) : (
                         entry.notes || '—'
                       )}
@@ -321,17 +322,19 @@ export const ReturnsScreen: React.FC = () => {
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
                       {isFromSupplySheet ? (
                         <>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title="Edit in Supply Sheet"
-                            onClick={() => {
-                              setSelectedDate(entry.date);
-                              setActiveScreen('supply');
-                            }}
-                          >
-                            <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
-                          </Button>
+                          {isOwner && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Edit in Employees"
+                              onClick={() => {
+                                setSelectedDate(entry.date);
+                                setActiveScreen('employees');
+                              }}
+                            >
+                              <Pencil className="h-4 w-4 text-[var(--accent-primary)]" />
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -343,7 +346,7 @@ export const ReturnsScreen: React.FC = () => {
                                 entry.publicationId,
                                 0
                               );
-                              notify('Removed employee return from Supply Sheet & Returns', 'info');
+                              notify('Removed employee return', 'info');
                             }}
                           >
                             <Trash2 className="h-4 w-4 text-[var(--accent-due)]" />

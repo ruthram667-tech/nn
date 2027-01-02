@@ -12,7 +12,6 @@ export const OWNER_ONLY_SCREENS: ReadonlySet<ScreenId> = new Set<ScreenId>([
 export const STAFF_ALLOWED_SCREENS: ReadonlySet<ScreenId> = new Set<ScreenId>([
   'dashboard',
   'purchase',
-  'supply',
   'customers',
   'parties',
   'returns',

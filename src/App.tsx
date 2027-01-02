@@ -30,7 +30,6 @@ import { AuthScreen } from './screens/AuthScreen';
 import { SetupWizardScreen } from './screens/SetupWizardScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { PurchaseScreen } from './screens/PurchaseScreen';
-import { SupplySheetScreen } from './screens/SupplySheetScreen';
 import { PartyBillsScreen } from './screens/PartyBillsScreen';
 import { CashBookScreen } from './screens/CashBookScreen';
 import { EmployeesScreen } from './screens/EmployeesScreen';
@@ -167,8 +166,6 @@ const AppShell: React.FC = () => {
         return <DashboardScreen />;
       case 'purchase':
         return <PurchaseScreen />;
-      case 'supply':
-        return <SupplySheetScreen />;
       case 'bills':
         return <PartyBillsScreen />;
       case 'cashbook':
@@ -551,7 +548,7 @@ const AppShell: React.FC = () => {
               </p>
               <ul className="list-disc space-y-1.5 pl-5 text-[var(--ink-primary)]">
                 <li><strong>Purchase Tally:</strong> Received = Supplied + Sales + Balance (auto-calculates Balance from returns &amp; syncs Direct Sales to Cash Book).</li>
-                <li><strong>Supply Sheet:</strong> Employee-wise Supplied, Return &amp; Sales grid syncs Supplied &amp; Returns directly into Purchase and Returns.</li>
+                <li><strong>Employees (Supply &amp; Sales):</strong> Enter daily Supplied &amp; Returns per employee — Monthly customer supply is deducted automatically (Sales = Supplied − Monthly − Return; Amount = Sales × Rate).</li>
                 <li><strong>Employees → Pending Amount:</strong> Track daily employee shortfalls with Pending / Paid controls; marking Paid settles &amp; clears from Pending.</li>
                 <li><strong>Print Preview:</strong> Press <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-xs">Ctrl+P</kbd> for clean black-on-white A4 bills, 80mm receipts, and reports.</li>
                 <li><strong>Offline Safety:</strong> All records save locally in IndexedDB; download regular JSON backups from Backup &amp; Users.</li>

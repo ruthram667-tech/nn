@@ -2158,6 +2158,7 @@ export interface EmployeePendingLedgerRow {
   employee: Employee;
   publication: Publication;
   suppliedQty: number;
+  monthlyQty: number;
   returnQty: number;
   salesQty: number;
   ratePaise: Paise;
@@ -2222,6 +2223,17 @@ export function computeEmployeePendingLedger(
     touch(l.date, l.employeeId, l.publicationId).log = l;
   }
 
+  const monthlyCache = new Map<string, Map<string, { qty: number; customerCount: number }>>();
+  const getMonthlyFor = (date: string, employee: Employee) => {
+    const ck = `${date}::${employee.id}`;
+    let m = monthlyCache.get(ck);
+    if (!m) {
+      m = computeEmployeeMonthlySupplyByPub(employee, date, db);
+      monthlyCache.set(ck, m);
+    }
+    return m;
+  };
+
   const rows: EmployeePendingLedgerRow[] = [];
   for (const [key, cell] of cells.entries()) {
     const employee = empById.get(cell.employeeId);
@@ -2230,7 +2242,8 @@ export function computeEmployeePendingLedger(
 
     const { rule } = resolveRateRule(cell.publicationId, cell.date, db.rateRules);
     const ratePaise = rule?.ratePaise ?? 0;
-    const salesQty = Math.max(0, cell.suppliedQty - cell.returnQty);
+    const monthlyQty = getMonthlyFor(cell.date, employee).get(cell.publicationId)?.qty ?? 0;
+    const salesQty = Math.max(0, cell.suppliedQty - monthlyQty - cell.returnQty);
     const expectedSalesPaise = lineTotalPaise(salesQty, ratePaise);
     const actualSalesPaise = cell.log ? Math.max(0, cell.log.actualSalesPaise) : 0;
     const isManualPending =
@@ -2254,6 +2267,7 @@ export function computeEmployeePendingLedger(
       employee,
       publication,
       suppliedQty: cell.suppliedQty,
+      monthlyQty,
       returnQty: cell.returnQty,
       salesQty,
       ratePaise,
@@ -2287,16 +2301,304 @@ export function computeEmployeePendingLedger(
   };
 }
 
+export interface EmployeeDailyPubRow {
+  publication: Publication;
+  ratePaise: Paise;
+  suppliedQty: number;
+  monthlyQty: number;
+  monthlyCustomerCount: number;
+  returnQty: number;
+  /** Auto-calculated: max(0, suppliedQty - monthlyQty - returnQty) */
+  salesQty: number;
+  /** True when suppliedQty > 0 and monthlyQty + returnQty > suppliedQty */
+  overDeducted: boolean;
+  /** Auto-calculated: salesQty * ratePaise */
+  amountPaise: Paise;
+  paidPaise: Paise;
+  pendingPaise: Paise;
+  isManualPending: boolean;
+}
+
+export interface EmployeeDailyBreakdown {
+  employee: Employee;
+  date: string;
+  rows: EmployeeDailyPubRow[];
+  totalSuppliedQty: number;
+  totalMonthlyQty: number;
+  totalReturnQty: number;
+  totalSalesQty: number;
+  totalAmountPaise: Paise;
+  totalPaidPaise: Paise;
+  totalPendingPaise: Paise;
+  /** Period totals from monthStart (YYYY-MM-01) through `date` */
+  periodSuppliedQty: number;
+  periodMonthlyQty: number;
+  periodReturnQty: number;
+  periodSalesQty: number;
+  periodAmountPaise: Paise;
+  periodPaidPaise: Paise;
+  periodPendingPaise: Paise;
+}
+
+/**
+ * Compute per-publication monthly customer copies assigned to `employee` on `date`.
+ * - Includes active, non-deleted, non-home Customers with billingType === 'monthly'
+ *   whose assigned employee (explicit or location match) is `employee`.
+ * - Excludes deliveries skipped on `date` (whole-day or per-paper via `skippedDeliveries`).
+ */
+export function computeEmployeeMonthlySupplyByPub(
+  employee: Employee,
+  date: string,
+  db: LedgerDatabase
+): Map<string, { qty: number; customerCount: number }> {
+  const result = new Map<string, { qty: number; customerCount: number }>();
+  const skipped = db.skippedDeliveries ?? [];
+  for (const party of db.parties ?? []) {
+    if (!party.active || party.deletedAt || party.isHome) continue;
+    if ((party.billingType ?? 'monthly') !== 'monthly') continue;
+    const assigned = resolveAssignedEmployee(party, db.employees ?? []);
+    if (!assigned || assigned.id !== employee.id) continue;
+
+    for (const [pubId, qty] of Object.entries(party.defaultQty ?? {})) {
+      const safeQty = Math.max(0, Math.trunc(qty || 0));
+      if (safeQty <= 0) continue;
+      const { skippedAll, skippedPaper } = isDeliverySkipped(skipped, party.id, date, pubId);
+      if (skippedAll || skippedPaper) continue;
+      const prev = result.get(pubId) ?? { qty: 0, customerCount: 0 };
+      result.set(pubId, {
+        qty: prev.qty + safeQty,
+        customerCount: prev.customerCount + 1,
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * Compute the Parties-style daily & month-to-date breakdown for an Employee:
+ * - Monthly Supply = sum of assigned active monthly customers' daily qty (minus skipped days).
+ * - Sales = max(0, Supplied - Monthly - Return).
+ * - Amount = Sales * newspaper selling rate.
+ * - Pending Balance = Amount - Paid (or manual pending override if explicitly set).
+ */
+export function computeEmployeeDailyBreakdown(
+  employee: Employee,
+  date: string,
+  db: LedgerDatabase
+): EmployeeDailyBreakdown {
+  const monthStart = `${date.slice(0, 7)}-01`;
+  const activePubs = [...(db.publications ?? [])]
+    .filter((p) => p.active && !p.deletedAt)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const pubIdsShown = new Set(activePubs.map((p) => p.id));
+  const extraPubs: Publication[] = [];
+  const pubMap = new Map((db.publications ?? []).map((p) => [p.id, p]));
+
+  const suppliedByPub = new Map<string, number>();
+  const returnByPub = new Map<string, number>();
+  const logByPub = new Map<string, (LedgerDatabase['employeeSalesLogs'] extends Array<infer T> ? T : never)>();
+  const activeDates = new Set<string>([date]);
+
+  for (const s of db.employeeSupplies ?? []) {
+    if (s.deletedAt || s.employeeId !== employee.id) continue;
+    if (s.date >= monthStart && s.date <= date) activeDates.add(s.date);
+    if (s.date === date) {
+      suppliedByPub.set(s.publicationId, (suppliedByPub.get(s.publicationId) ?? 0) + (s.quantity || 0));
+      if (!pubIdsShown.has(s.publicationId) && s.quantity > 0) {
+        const pub = pubMap.get(s.publicationId);
+        if (pub && !pub.deletedAt) {
+          pubIdsShown.add(pub.id);
+          extraPubs.push(pub);
+        }
+      }
+    }
+  }
+  for (const r of db.employeeReturns ?? []) {
+    if (r.deletedAt || r.employeeId !== employee.id) continue;
+    if (r.date >= monthStart && r.date <= date) activeDates.add(r.date);
+    if (r.date === date) {
+      returnByPub.set(r.publicationId, (returnByPub.get(r.publicationId) ?? 0) + (r.quantity || 0));
+      if (!pubIdsShown.has(r.publicationId) && r.quantity > 0) {
+        const pub = pubMap.get(r.publicationId);
+        if (pub && !pub.deletedAt) {
+          pubIdsShown.add(pub.id);
+          extraPubs.push(pub);
+        }
+      }
+    }
+  }
+  for (const l of db.employeeSalesLogs ?? []) {
+    if (l.deletedAt || l.employeeId !== employee.id) continue;
+    if (l.date >= monthStart && l.date <= date) activeDates.add(l.date);
+    if (l.date === date) {
+      logByPub.set(l.publicationId, l);
+      if (!pubIdsShown.has(l.publicationId) && (l.actualSalesPaise > 0 || (l.pendingAmountPaise ?? 0) > 0)) {
+        const pub = pubMap.get(l.publicationId);
+        if (pub && !pub.deletedAt) {
+          pubIdsShown.add(pub.id);
+          extraPubs.push(pub);
+        }
+      }
+    }
+  }
+
+  const allPubs = [...activePubs, ...extraPubs];
+  const monthlyByPub = computeEmployeeMonthlySupplyByPub(employee, date, db);
+
+  let totalSuppliedQty = 0;
+  let totalMonthlyQty = 0;
+  let totalReturnQty = 0;
+  let totalSalesQty = 0;
+  let totalAmountPaise = 0;
+  let totalPaidPaise = 0;
+  let totalPendingPaise = 0;
+
+  const rows: EmployeeDailyPubRow[] = allPubs.map((publication) => {
+    const { rule } = resolveRateRule(publication.id, date, db.rateRules);
+    const ratePaise = rule?.ratePaise ?? 0;
+    const suppliedQty = suppliedByPub.get(publication.id) ?? 0;
+    const monthlyInfo = monthlyByPub.get(publication.id) ?? { qty: 0, customerCount: 0 };
+    const returnQty = returnByPub.get(publication.id) ?? 0;
+    const rawSalesQty = suppliedQty - monthlyInfo.qty - returnQty;
+    const salesQty = Math.max(0, rawSalesQty);
+    const overDeducted = suppliedQty > 0 && rawSalesQty < 0;
+    const amountPaise = lineTotalPaise(salesQty, ratePaise);
+    const log = logByPub.get(publication.id);
+    const paidPaise = log ? Math.max(0, log.actualSalesPaise) : 0;
+    const isManualPending =
+      log?.pendingAmountPaise !== null && log?.pendingAmountPaise !== undefined;
+    const pendingPaise = isManualPending
+      ? Math.max(0, log!.pendingAmountPaise!)
+      : Math.max(0, amountPaise - paidPaise);
+
+    totalSuppliedQty += suppliedQty;
+    totalMonthlyQty += monthlyInfo.qty;
+    totalReturnQty += returnQty;
+    totalSalesQty += salesQty;
+    totalAmountPaise += amountPaise;
+    totalPaidPaise += paidPaise;
+    totalPendingPaise += pendingPaise;
+
+    return {
+      publication,
+      ratePaise,
+      suppliedQty,
+      monthlyQty: monthlyInfo.qty,
+      monthlyCustomerCount: monthlyInfo.customerCount,
+      returnQty,
+      salesQty,
+      overDeducted,
+      amountPaise,
+      paidPaise,
+      pendingPaise,
+      isManualPending,
+    };
+  });
+
+  // Compute month-to-date period totals across dates with activity (plus selectedDate)
+  let periodSuppliedQty = 0;
+  let periodMonthlyQty = 0;
+  let periodReturnQty = 0;
+  let periodSalesQty = 0;
+  let periodAmountPaise = 0;
+  let periodPaidPaise = 0;
+  let periodPendingPaise = 0;
+
+  for (const d of activeDates) {
+    if (d === date) {
+      periodSuppliedQty += totalSuppliedQty;
+      periodMonthlyQty += totalMonthlyQty;
+      periodReturnQty += totalReturnQty;
+      periodSalesQty += totalSalesQty;
+      periodAmountPaise += totalAmountPaise;
+      periodPaidPaise += totalPaidPaise;
+      periodPendingPaise += totalPendingPaise;
+      continue;
+    }
+    const dayMonthly = computeEmployeeMonthlySupplyByPub(employee, d, db);
+    const daySup = new Map<string, number>();
+    const dayRet = new Map<string, number>();
+    const dayLog = new Map<string, (LedgerDatabase['employeeSalesLogs'] extends Array<infer T> ? T : never)>();
+    const dayPubs = new Set<string>();
+    for (const s of db.employeeSupplies ?? []) {
+      if (!s.deletedAt && s.employeeId === employee.id && s.date === d) {
+        daySup.set(s.publicationId, (daySup.get(s.publicationId) ?? 0) + (s.quantity || 0));
+        dayPubs.add(s.publicationId);
+      }
+    }
+    for (const r of db.employeeReturns ?? []) {
+      if (!r.deletedAt && r.employeeId === employee.id && r.date === d) {
+        dayRet.set(r.publicationId, (dayRet.get(r.publicationId) ?? 0) + (r.quantity || 0));
+        dayPubs.add(r.publicationId);
+      }
+    }
+    for (const l of db.employeeSalesLogs ?? []) {
+      if (!l.deletedAt && l.employeeId === employee.id && l.date === d) {
+        dayLog.set(l.publicationId, l);
+        dayPubs.add(l.publicationId);
+      }
+    }
+    for (const pubId of dayPubs) {
+      const sup = daySup.get(pubId) ?? 0;
+      const mon = dayMonthly.get(pubId)?.qty ?? 0;
+      const ret = dayRet.get(pubId) ?? 0;
+      const sales = Math.max(0, sup - mon - ret);
+      const { rule } = resolveRateRule(pubId, d, db.rateRules);
+      const amt = lineTotalPaise(sales, rule?.ratePaise ?? 0);
+      const log = dayLog.get(pubId);
+      const paid = log ? Math.max(0, log.actualSalesPaise) : 0;
+      const pend =
+        log?.pendingAmountPaise !== null && log?.pendingAmountPaise !== undefined
+          ? Math.max(0, log.pendingAmountPaise)
+          : Math.max(0, amt - paid);
+
+      periodSuppliedQty += sup;
+      periodMonthlyQty += mon;
+      periodReturnQty += ret;
+      periodSalesQty += sales;
+      periodAmountPaise += amt;
+      periodPaidPaise += paid;
+      periodPendingPaise += pend;
+    }
+  }
+
+  return {
+    employee,
+    date,
+    rows,
+    totalSuppliedQty,
+    totalMonthlyQty,
+    totalReturnQty,
+    totalSalesQty,
+    totalAmountPaise,
+    totalPaidPaise,
+    totalPendingPaise,
+    periodSuppliedQty,
+    periodMonthlyQty,
+    periodReturnQty,
+    periodSalesQty,
+    periodAmountPaise,
+    periodPaidPaise,
+    periodPendingPaise,
+  };
+}
+
 export interface EmployeeDirectoryStats {
   employee: Employee;
   locations: string[];
   customerCount: number;
+  dailySuppliedQty: number;
+  dailyMonthlyQty: number;
+  dailyReturnQty: number;
+  dailySalesQty: number;
   dailyExpectedSalesPaise: Paise;
   dailyActualSalesPaise: Paise;
+  dailyPendingPaise: Paise;
   totalCollectedPaise: Paise;
 }
 
-/** Compute Employee Directory metrics (locations, customer count, daily sales, collected bills total). */
+/** Compute Employee Directory metrics (locations, customer count, supplied - monthly sales, collected bills total). */
 export function computeEmployeeDirectoryStats(
   date: string,
   db: LedgerDatabase
@@ -2305,7 +2607,6 @@ export function computeEmployeeDirectoryStats(
     .filter((e) => !e.deletedAt)
     .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name));
 
-  const pubMap = new Map(db.publications.map((p) => [p.id, p]));
   const monthISO = date.slice(0, 7);
   const daysInMonth = getDaysInMonth(monthISO);
   const collections = computeEmployeeCollections(
@@ -2325,44 +2626,22 @@ export function computeEmployeeDirectoryStats(
     }
   }
 
-  // Daily expected sales across all publications on `date`
-  const expectedByEmp = new Map<string, Paise>();
-  const retMap = new Map<string, number>();
-  for (const r of db.employeeReturns ?? []) {
-    if (r.date === date && !r.deletedAt) {
-      const k = `${r.employeeId}|${r.publicationId}`;
-      retMap.set(k, (retMap.get(k) ?? 0) + (r.quantity || 0));
-    }
-  }
-  for (const s of db.employeeSupplies ?? []) {
-    if (s.date !== date || s.deletedAt) continue;
-    const pub = pubMap.get(s.publicationId);
-    if (!pub) continue;
-    const { rule } = resolveRateRule(pub.id, date, db.rateRules);
-    const ratePaise = rule?.ratePaise ?? 0;
-    const retQty = retMap.get(`${s.employeeId}|${s.publicationId}`) ?? 0;
-    const salesQty = Math.max(0, (s.quantity || 0) - retQty);
-    expectedByEmp.set(
-      s.employeeId,
-      (expectedByEmp.get(s.employeeId) ?? 0) + lineTotalPaise(salesQty, ratePaise)
-    );
-  }
-
-  const actualByEmp = new Map<string, Paise>();
-  for (const log of db.employeeSalesLogs ?? []) {
-    if (log.date === date && !log.deletedAt) {
-      actualByEmp.set(log.employeeId, (actualByEmp.get(log.employeeId) ?? 0) + log.actualSalesPaise);
-    }
-  }
-
-  return activeEmps.map((employee) => ({
-    employee,
-    locations: getEmployeeLocationsList(employee),
-    customerCount: customerCountByEmp.get(employee.id) ?? 0,
-    dailyExpectedSalesPaise: expectedByEmp.get(employee.id) ?? 0,
-    dailyActualSalesPaise: actualByEmp.get(employee.id) ?? 0,
-    totalCollectedPaise: collectedByEmp.get(employee.id) ?? 0,
-  }));
+  return activeEmps.map((employee) => {
+    const breakdown = computeEmployeeDailyBreakdown(employee, date, db);
+    return {
+      employee,
+      locations: getEmployeeLocationsList(employee),
+      customerCount: customerCountByEmp.get(employee.id) ?? 0,
+      dailySuppliedQty: breakdown.totalSuppliedQty,
+      dailyMonthlyQty: breakdown.totalMonthlyQty,
+      dailyReturnQty: breakdown.totalReturnQty,
+      dailySalesQty: breakdown.totalSalesQty,
+      dailyExpectedSalesPaise: breakdown.totalAmountPaise,
+      dailyActualSalesPaise: breakdown.totalPaidPaise,
+      dailyPendingPaise: breakdown.totalPendingPaise,
+      totalCollectedPaise: collectedByEmp.get(employee.id) ?? 0,
+    };
+  });
 }
 
 /** Deterministic Cash Book ID for Purchase Direct Sales auto-sync on a given date. */

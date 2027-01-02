@@ -12,6 +12,7 @@ import {
   computeDashboardSummary,
   computeEmployeeCollections,
   computeEmployeeDailySupplyReport,
+  computeEmployeeDailyBreakdown,
   computeEmployeeDirectoryStats,
   computeEmployeePendingLedger,
   computeEmployeeSupplySalesComparison,
@@ -1441,9 +1442,10 @@ describe('Phase 7: Reports update, Stock/Masters removal & Staff permissions', (
     const activeScreens = [...STAFF_ALLOWED_SCREENS, ...OWNER_ONLY_SCREENS];
     expect(activeScreens).not.toContain('stock');
     expect(activeScreens).not.toContain('masters');
+    expect(activeScreens).not.toContain('supply');
 
     // Allowed for Staff
-    for (const s of ['dashboard', 'purchase', 'supply', 'customers', 'bills', 'cashbook'] as const) {
+    for (const s of ['dashboard', 'purchase', 'customers', 'parties', 'returns', 'bills', 'cashbook'] as const) {
       expect(canAccessScreen('staff', s)).toBe(true);
       expect(canAccessScreen('owner', s)).toBe(true);
     }
@@ -1846,6 +1848,7 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
 
   it('tracks Employee Pending Amount entries with Pending/Paid status and auto-removes from Pending when marked Paid', () => {
     const db = setupAgencyFixture();
+    db.parties = []; // isolate shortfall calculation without monthly customer deduction
 
     // Day 1 shortfall on Dinathanthi (₹8/copy): Supplied 10 (₹80 expected), collected ₹50 -> ₹30 Pending
     db.employeeSupplies.push({
@@ -1920,5 +1923,123 @@ describe('Schema v6 Upgrade: Location Match, Bulk Parties, Returns, Monthly Roll
     });
     const day2Cmp = computeEmployeeSupplySalesComparison('2026-12-02', 'pub-dt', db);
     expect(day2Cmp.byEmployeeId['emp-rudra'].prevPendingAmountPaise).toBe(0);
+  });
+
+  it('deducts monthly customer supply from Employee Supplied and computes Sales & Amount automatically', () => {
+    const db = setupAgencyFixture();
+    const emp = db.employees[0]; // Rudramoorthy, Thirunagar, ByePass
+
+    // Monthly customer (25 Dinathanthi/day) — MUST be deducted from Employee Supplied
+    db.parties.push({
+      id: 'cust-mon',
+      nameEn: 'Ravi Monthly',
+      nameTa: 'Ravi Monthly',
+      phone: '',
+      area: 'Thirunagar',
+      billingType: 'monthly',
+      isHome: false,
+      isIndividualHouse: true,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-01-01',
+      defaultQty: { 'pub-dt': 25 },
+      sortOrder: 1,
+      active: true,
+    });
+    // Weekly customer (10 Dinathanthi/day) — NOT monthly, MUST NOT be deducted
+    db.parties.push({
+      id: 'cust-wk',
+      nameEn: 'Mani Weekly',
+      nameTa: 'Mani Weekly',
+      phone: '',
+      area: 'Thirunagar',
+      billingType: 'weekly',
+      isHome: false,
+      isIndividualHouse: true,
+      commissionBps: 0,
+      publicationCommissionBps: {},
+      openingBalancePaise: 0,
+      openingBalanceDate: '2026-01-01',
+      defaultQty: { 'pub-dt': 10 },
+      sortOrder: 2,
+      active: true,
+    });
+
+    // Supplied 60 copies of Dinathanthi (rate ₹8 = 800 paise), Paid ₹200 (20,000 paise)
+    db.employeeSupplies.push({
+      id: 'es-m1',
+      date: '2026-12-01',
+      employeeId: emp.id,
+      publicationId: 'pub-dt',
+      quantity: 60,
+      updatedAt: '',
+    });
+    db.employeeSalesLogs.push({
+      id: 'esl-m1',
+      date: '2026-12-01',
+      employeeId: emp.id,
+      publicationId: 'pub-dt',
+      actualSalesPaise: 20000, // ₹200
+      pendingAmountPaise: null,
+      updatedAt: '',
+    });
+
+    const b1 = computeEmployeeDailyBreakdown(emp, '2026-12-01', db);
+    const dt1 = b1.rows.find((r) => r.publication.id === 'pub-dt')!;
+    expect(dt1.suppliedQty).toBe(60);
+    // setupAgencyFixture already includes 1 monthly customer (Senthil, 1 pub-dt/day) + 25 above = 26
+    // Weekly customers (Meena & Mani Weekly) are NOT deducted!
+    expect(dt1.monthlyQty).toBe(26);
+    expect(dt1.monthlyCustomerCount).toBe(2);
+    expect(dt1.returnQty).toBe(0);
+    expect(dt1.salesQty).toBe(34); // 60 - 26 = 34
+    expect(dt1.amountPaise).toBe(27200); // 34 × ₹8 = ₹272
+    expect(dt1.paidPaise).toBe(20000);
+    expect(dt1.pendingPaise).toBe(7200); // ₹272 - ₹200 = ₹72
+
+    // Pending ledger uses the exact same monthly deduction formula
+    const ledger = computeEmployeePendingLedger(db);
+    expect(ledger.pendingRows).toHaveLength(1);
+    expect(ledger.pendingRows[0].monthlyQty).toBe(26);
+    expect(ledger.pendingRows[0].salesQty).toBe(34);
+    expect(ledger.pendingRows[0].expectedSalesPaise).toBe(27200);
+    expect(ledger.pendingRows[0].pendingPaise).toBe(7200);
+
+    // Optional Return of 5 reduces Sales further: 60 - 26 - 5 = 29, Amount = 29 × ₹8 = ₹232
+    db.employeeReturns.push({
+      id: 'er-m1',
+      date: '2026-12-01',
+      employeeId: emp.id,
+      publicationId: 'pub-dt',
+      quantity: 5,
+      updatedAt: '',
+    });
+    const b1WithRet = computeEmployeeDailyBreakdown(emp, '2026-12-01', db);
+    const dt1Ret = b1WithRet.rows.find((r) => r.publication.id === 'pub-dt')!;
+    expect(dt1Ret.salesQty).toBe(29);
+    expect(dt1Ret.amountPaise).toBe(23200); // 29 × ₹8 = ₹232
+    expect(dt1Ret.pendingPaise).toBe(3200); // ₹232 - ₹200 = ₹32
+
+    // Skipped monthly customer (cust-mon) on 2026-12-02 -> only Senthil's 1 copy remains
+    db.skippedDeliveries.push({
+      id: 'sk-m2',
+      date: '2026-12-02',
+      partyId: 'cust-mon',
+      updatedAt: '',
+    });
+    db.employeeSupplies.push({
+      id: 'es-m2',
+      date: '2026-12-02',
+      employeeId: emp.id,
+      publicationId: 'pub-dt',
+      quantity: 40,
+      updatedAt: '',
+    });
+    const b2 = computeEmployeeDailyBreakdown(emp, '2026-12-02', db);
+    const dt2 = b2.rows.find((r) => r.publication.id === 'pub-dt')!;
+    expect(dt2.monthlyQty).toBe(1);
+    expect(dt2.salesQty).toBe(39);
+    expect(dt2.amountPaise).toBe(31200); // 39 × ₹8 = ₹312
   });
 });

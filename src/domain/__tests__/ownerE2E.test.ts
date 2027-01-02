@@ -292,7 +292,6 @@ describe('Owner End-to-End Agency Inventory Simulation ("Sri Murugan News Agency
     // --- Staff RBAC & Safe Delete guards ---
     expect(canAccessScreen('staff', 'dashboard')).toBe(true);
     expect(canAccessScreen('staff', 'purchase')).toBe(true);
-    expect(canAccessScreen('staff', 'supply')).toBe(true);
     expect(canAccessScreen('staff', 'customers')).toBe(true);
     expect(canAccessScreen('staff', 'bills')).toBe(true);
     expect(canAccessScreen('staff', 'cashbook')).toBe(true);

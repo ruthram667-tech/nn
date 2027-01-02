@@ -23,7 +23,6 @@ export type ExtraFrequency = 'one_time' | 'monthly';
 export type ScreenId =
   | 'dashboard'
   | 'purchase'
-  | 'supply'
   | 'employees'
   | 'customers'
   | 'parties'
@@ -377,7 +376,7 @@ export interface CashBookEntry extends SyncMetadata {
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
-  screen: ScreenId | 'auth' | 'system' | 'stock' | 'masters';
+  screen: ScreenId | 'auth' | 'system' | 'stock' | 'masters' | 'supply';
   action: 'create' | 'update' | 'delete' | 'unlock' | 'backup' | 'restore' | 'settings' | 'login' | 'logout';
   entityType: string;
   entityId: string;
