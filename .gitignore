@@ -1,0 +1,16 @@
+node_modules/
+dist/
+release/
+coverage/
+*.log
+tsconfig.tsbuildinfo
+
+.env
+.env.*
+!.env.example
+
+.vercel/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
