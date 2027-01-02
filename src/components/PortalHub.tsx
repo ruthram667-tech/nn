@@ -270,7 +270,8 @@ export const HUB_MODULES: HubModule[] = [
 export const PortalHub: React.FC<{
   isOwner: boolean;
   onSelect: (screen: ScreenId) => void;
-}> = ({ isOwner, onSelect }) => {
+  onSwitchAccount?: () => void;
+}> = ({ isOwner, onSelect, onSwitchAccount }) => {
   const visible = HUB_MODULES.filter((m) => !m.ownerOnly || isOwner);
   // Match screenshot: 4-col rows with any remainder (e.g. 2 cards for Owner, 2 cards for Staff) centered cleanly!
   const firstRows =
@@ -318,6 +319,24 @@ export const PortalHub: React.FC<{
               {renderCard(mod)}
             </div>
           ))}
+        </div>
+      )}
+      {!isOwner && (
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent-amber-border)] bg-[var(--accent-amber-soft)] px-4 py-3 text-sm text-[var(--accent-amber)]">
+          <div>
+            <strong className="font-bold">Staff Account View:</strong>{' '}
+            <strong>Employees</strong>, <strong>Reports</strong>, <strong>Setup Wizard</strong>, and{' '}
+            <strong>Backup &amp; Users</strong> are only shown for <strong>Owner</strong> accounts.
+          </div>
+          {onSwitchAccount && (
+            <button
+              type="button"
+              onClick={onSwitchAccount}
+              className="cursor-pointer rounded-lg border border-[var(--accent-amber-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-bold text-[var(--ink-primary)] transition hover:bg-[var(--bg-subtle)]"
+            >
+              Switch to Owner Login
+            </button>
+          )}
         </div>
       )}
     </div>

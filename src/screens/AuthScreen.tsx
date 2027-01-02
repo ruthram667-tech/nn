@@ -63,9 +63,10 @@ export const AuthScreen: React.FC = () => {
   const [localMode, setLocalMode] = useState<'login' | 'signup' | 'recover'>(() =>
     db.users.length === 0 ? 'signup' : 'login'
   );
-  const [existingDeviceAction, setExistingDeviceAction] = useState<'add_user' | 'fresh_agency'>(
-    'add_user'
-  );
+  const [existingDeviceAction, setExistingDeviceAction] = useState<
+    'add_user' | 'add_owner' | 'fresh_agency'
+  >('add_user');
+  const [existingOwnerSecret, setExistingOwnerSecret] = useState('');
   const [recoveryInput, setRecoveryInput] = useState('');
   const [newPassword, setNewPassword] = useState('');
 
@@ -546,6 +547,10 @@ export const AuthScreen: React.FC = () => {
     if (username.trim().length < 3) return setError('Username must be at least 3 characters.');
     if (password.length < 4) return setError('Password must be at least 4 characters.');
     if (password !== confirmPassword) return setError('Passwords do not match.');
+    const hasActiveOwner = db.users.some((u) => u.role === 'owner' && u.active);
+    if (!isFirstRun && existingDeviceAction === 'add_owner' && hasActiveOwner && !existingOwnerSecret.trim()) {
+      return setError('Enter existing Owner password or recovery code.');
+    }
 
     if (!isFirstRun && existingDeviceAction === 'fresh_agency') {
       const ok = window.confirm(
@@ -564,6 +569,7 @@ export const AuthScreen: React.FC = () => {
         username: username.trim(),
         password,
         existingDeviceAction,
+        existingOwnerSecret: existingOwnerSecret.trim(),
       });
       if (!res.ok) {
         setError(res.error ?? 'Could not create account.');
@@ -970,9 +976,9 @@ export const AuthScreen: React.FC = () => {
                   {!isFirstRun && (
                     <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-subtle)] p-3 text-xs text-[var(--ink-secondary)]">
                       <div className="mb-2 font-semibold text-[var(--ink-primary)]">
-                        Existing agency found on this device ({db.settings.agencyNameEn || 'Saved Agency'}):
+                        Existing account found on this device — select account type:
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid gap-2 sm:grid-cols-3">
                         <button
                           type="button"
                           onClick={() => setExistingDeviceAction('add_user')}
@@ -982,7 +988,18 @@ export const AuthScreen: React.FC = () => {
                               : 'border-[var(--border-ledger)] bg-[var(--bg-surface)]'
                           }`}
                         >
-                          New User on Existing Agency
+                          Staff User (Daily Entry)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExistingDeviceAction('add_owner')}
+                          className={`cursor-pointer rounded-md border px-2.5 py-1.5 text-left font-semibold transition ${
+                            existingDeviceAction === 'add_owner'
+                              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                              : 'border-[var(--border-ledger)] bg-[var(--bg-surface)]'
+                          }`}
+                        >
+                          Owner User (Full Access)
                         </button>
                         <button
                           type="button"
@@ -993,9 +1010,30 @@ export const AuthScreen: React.FC = () => {
                               : 'border-[var(--border-ledger)] bg-[var(--bg-surface)]'
                           }`}
                         >
-                          Start Fresh Empty Agency
+                          Fresh Empty Setup (Owner)
                         </button>
                       </div>
+                      <p className="mt-2 text-[11px] leading-snug text-[var(--ink-secondary)]">
+                        {existingDeviceAction === 'add_user'
+                          ? 'Staff role accesses Dashboard, Purchase, Supply Sheet, Customers, Parties, Returns, Supply Bill & Cash Book (Setup Wizard, Backup, Reports & Employees are hidden).'
+                          : existingDeviceAction === 'add_owner'
+                          ? 'Keeps all saved data and adds an Owner account with full access (requires existing Owner password or recovery code).'
+                          : 'Starts a clean empty workspace with a new Owner account (Setup Wizard & Backup unlocked).'}
+                      </p>
+                      {existingDeviceAction === 'add_owner' &&
+                        db.users.some((u) => u.role === 'owner' && u.active) && (
+                          <label className="mt-2 block text-xs font-semibold text-[var(--ink-primary)]">
+                            Existing Owner Password or Recovery Code *
+                            <input
+                              type="password"
+                              required
+                              value={existingOwnerSecret}
+                              onChange={(e) => setExistingOwnerSecret(e.target.value)}
+                              placeholder="Enter existing Owner password or recovery code"
+                              className="mt-1 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-sm font-normal text-[var(--ink-primary)]"
+                            />
+                          </label>
+                        )}
                     </div>
                   )}
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -1110,7 +1148,9 @@ export const AuthScreen: React.FC = () => {
                       ? 'Creating Account...'
                       : isFirstRun || existingDeviceAction === 'fresh_agency'
                         ? 'Create Agency & Sign Up'
-                        : 'Create User Account'}
+                        : existingDeviceAction === 'add_owner'
+                          ? 'Create Owner Account'
+                          : 'Create Staff Account'}
                   </Button>
                   <div className="text-center text-sm text-[var(--ink-secondary)]">
                     Already have an account?{' '}
@@ -1128,6 +1168,31 @@ export const AuthScreen: React.FC = () => {
                 </form>
               ) : localMode === 'login' ? (
                 <form onSubmit={handleLocalLogin} className="space-y-4">
+                  {db.users.length > 0 && (
+                    <div className="rounded-lg border border-[var(--border-ledger)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
+                      <div className="mb-1.5 font-semibold text-[var(--ink-secondary)]">
+                        Saved accounts on this device (click to fill username):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {db.users
+                          .filter((u) => u.active)
+                          .map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => setUsername(u.username)}
+                              className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition ${
+                                username.trim().toLowerCase() === u.username.toLowerCase()
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-primary)] hover:border-[var(--accent-primary)]'
+                              }`}
+                            >
+                              {u.username} ({u.role === 'owner' ? 'Owner' : 'Staff'})
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
                   <label className="block text-sm font-semibold text-[var(--ink-secondary)]">
                     Username
                     <input

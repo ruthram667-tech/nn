@@ -133,7 +133,8 @@ interface AppContextValue {
     address: string;
     username: string;
     password: string;
-    existingDeviceAction?: 'add_user' | 'fresh_agency';
+    existingDeviceAction?: 'add_user' | 'add_owner' | 'fresh_agency';
+    existingOwnerSecret?: string;
   }) => Promise<{ ok: boolean; error?: string; recoveryCode?: string }>;
   login: (username: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
@@ -934,9 +935,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       username,
       password,
       existingDeviceAction = 'add_user',
+      existingOwnerSecret = '',
     }) => {
       const cleanUser = normalizeUsername(username);
       const hasExistingUsers = db.users.length > 0;
+
+      if (hasExistingUsers && existingDeviceAction === 'add_owner') {
+        if (db.users.some((u) => normalizeUsername(u.username) === cleanUser)) {
+          return {
+            ok: false,
+            error: `Username "${cleanUser}" already exists. Use Login or pick another username.`,
+          };
+        }
+        const activeOwners = db.users.filter((u) => u.role === 'owner' && u.active);
+        if (activeOwners.length > 0) {
+          const trimmedSecret = existingOwnerSecret.trim();
+          if (!trimmedSecret) {
+            return {
+              ok: false,
+              error: 'Enter the existing Owner password or recovery code to create another Owner account.',
+            };
+          }
+          const normalizedCode = normalizeRecoveryCode(trimmedSecret);
+          let verified = false;
+          for (const ow of activeOwners) {
+            if (await verifySecretPBKDF2(trimmedSecret, ow.password)) {
+              verified = true;
+              break;
+            }
+            if (ow.recovery && (await verifySecretPBKDF2(normalizedCode, ow.recovery))) {
+              verified = true;
+              break;
+            }
+          }
+          if (!verified) {
+            return {
+              ok: false,
+              error: 'Existing Owner password or recovery code did not match.',
+            };
+          }
+        }
+        try {
+          const { user, recoveryCode } = await createUserRecord({
+            username: cleanUser,
+            displayName: ownerName,
+            password,
+            role: 'owner',
+            phone,
+            withRecoveryCode: true,
+          });
+          const now = new Date().toISOString();
+          setDb((prev) => ({
+            ...prev,
+            updatedAt: now,
+            users: [...prev.users, user],
+            auditLogs: appendAudit(prev.auditLogs, {
+              screen: 'auth',
+              action: 'create',
+              entityType: 'owner_account',
+              entityId: user.id,
+              actor: user.username,
+              summary: `Added Owner account "${user.username}" (${ownerName}) to existing agency.`,
+            }),
+          }));
+          setSessionUserId(user.id);
+          writeSessionUserId(user.id);
+          setActiveScreenRaw('dashboard');
+          return { ok: true, recoveryCode };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'Failed to create owner account.' };
+        }
+      }
 
       if (hasExistingUsers && existingDeviceAction !== 'fresh_agency') {
         if (db.users.some((u) => normalizeUsername(u.username) === cleanUser)) {

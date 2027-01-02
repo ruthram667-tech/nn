@@ -337,14 +337,24 @@ const AppShell: React.FC = () => {
                         </button>
                       )}
                       {isOwner && (
-                        <button
-                          type="button"
-                          onClick={() => openScreen('backup')}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-                        >
-                          <DatabaseBackup className="h-4 w-4 text-[var(--accent-primary)]" />
-                          Backup &amp; Users
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openScreen('setup')}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+                          >
+                            <RefreshCw className="h-4 w-4 text-[var(--accent-primary)]" />
+                            Setup Wizard
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openScreen('backup')}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
+                          >
+                            <DatabaseBackup className="h-4 w-4 text-[var(--accent-primary)]" />
+                            Backup &amp; Users
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -507,7 +517,11 @@ const AppShell: React.FC = () => {
           </div>
         )}
 
-        {showHub ? <PortalHub isOwner={isOwner} onSelect={openScreen} /> : renderScreen()}
+        {showHub ? (
+          <PortalHub isOwner={isOwner} onSelect={openScreen} onSwitchAccount={handleLogoutClick} />
+        ) : (
+          renderScreen()
+        )}
       </main>
 
       {/* Support Modal */}
