@@ -536,8 +536,9 @@ const AppShell: React.FC = () => {
                 Click <strong className="text-[var(--ink-primary)]">Home</strong> in the top bar anytime to return to the module hub.
               </p>
               <ul className="list-disc space-y-1.5 pl-5 text-[var(--ink-primary)]">
-                <li><strong>Purchase Tally:</strong> Received = Supplied + Sales + Balance.</li>
-                <li><strong>Supply Sheet:</strong> Party-wise Supplied &amp; Return grid syncs Supplied directly into Purchase.</li>
+                <li><strong>Purchase Tally:</strong> Received = Supplied + Sales + Balance (auto-calculates Balance from returns &amp; syncs Direct Sales to Cash Book).</li>
+                <li><strong>Supply Sheet:</strong> Employee-wise Supplied, Return &amp; Sales grid syncs Supplied &amp; Returns directly into Purchase and Returns.</li>
+                <li><strong>Employees → Pending Amount:</strong> Track daily employee shortfalls with Pending / Paid controls; marking Paid settles &amp; clears from Pending.</li>
                 <li><strong>Print Preview:</strong> Press <kbd className="rounded border border-[var(--border-strong)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-xs">Ctrl+P</kbd> for clean black-on-white A4 bills, 80mm receipts, and reports.</li>
                 <li><strong>Offline Safety:</strong> All records save locally in IndexedDB; download regular JSON backups from Backup &amp; Users.</li>
               </ul>

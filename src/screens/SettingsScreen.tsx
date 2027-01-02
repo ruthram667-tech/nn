@@ -670,11 +670,11 @@ export const SettingsScreen: React.FC = () => {
             Every record stays offline in your browser with salted PBKDF2-SHA256 login hashes and integer-paise math. Download regular JSON backups from the Backup tab.
           </p>
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-[var(--ink-primary)]">
-            <li><strong>Owner role:</strong> full access to Dashboard, Purchase, Supply Sheet, Customers, Supply Bill, Cash Book, Employees, Reports, Setup Wizard (Newspapers &amp; Rates), and Backup &amp; Users.</li>
-            <li><strong>Staff role:</strong> Dashboard, Purchase (no adding newspapers or editing rates), Supply Sheet, Customers (view, add, edit — no delete), Supply Bill, and Cash Book only.</li>
+            <li><strong>Owner role:</strong> full access to Dashboard, Purchase, Supply Sheet, Employees (Staff, Pending Amount, Attendance, Advances, Salary Sheet), Customers, Parties, Returns, Supply Bill, Cash Book, Reports (all 14 reports), Setup Wizard (Newspapers &amp; Rates), and Backup &amp; Users.</li>
+            <li><strong>Staff role:</strong> Dashboard, Purchase (no adding newspapers or editing rates), Supply Sheet, Customers (view, add, edit — no delete), Parties, Returns, Supply Bill, and Cash Book only.</li>
             <li><strong>Dated rates:</strong> changing rates from a new date never modifies past bills or profit history.</li>
             <li><strong>Monthly salary:</strong> automatically calculates base salary minus advances (with optional absence deduction).</li>
-            <li><strong>Profit report:</strong> Sales − Purchases − Salaries − Expenses + Extra Income.</li>
+            <li><strong>Profit report:</strong> (Purchase Direct Sales + Customer Monthly Billed) − Purchases − Salaries − Expenses + Extra Income.</li>
           </ul>
         </Card>
       )}

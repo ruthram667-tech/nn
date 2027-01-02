@@ -210,7 +210,7 @@ export const HUB_MODULES: HubModule[] = [
   {
     id: 'employees',
     label: 'Employees',
-    description: 'Click here to manage staff, customer views & payroll',
+    description: 'Click here to manage staff, pending amounts & payroll',
     ownerOnly: true,
     icon: EmployeesArt,
   },
@@ -247,7 +247,7 @@ export const HUB_MODULES: HubModule[] = [
   {
     id: 'reports',
     label: 'Reports',
-    description: 'Click here to view & export all 12 agency reports',
+    description: 'Click here to view & export all 14 agency reports',
     ownerOnly: true,
     icon: ReportsArt,
   },
